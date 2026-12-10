@@ -39,7 +39,11 @@ export type ExtensionMessage =
   | { type: 'GET_PENDING_JUMP' }
   | { type: 'CLEAR_PENDING_JUMP' }
   | { type: 'DATA_CHANGED'; collection: StoreName | 'settings' }
-  | { type: 'CHECKPOINTS_UPDATED' };
+  | { type: 'CHECKPOINTS_UPDATED' }
+  | { type: 'INSERT_INTO_COMPOSER'; text: string }
+  | { type: 'LIST_SUPPORTED_TABS' }
+  | { type: 'READ_TAB_CONVERSATION'; tabId: number }
+  | { type: 'INSERT_INTO_TAB'; tabId: number; text: string; focusTab?: boolean };
 
 export interface ActiveTabContextResponse {
   ok: true;
@@ -104,6 +108,29 @@ export interface ExecuteJumpResult {
   located: boolean;
   reason?: string;
   message?: string;
+}
+
+export interface SupportedTabInfo {
+  tabId: number;
+  title: string;
+  url: string;
+  platform: AIPlatform;
+  active: boolean;
+  adapterReady: boolean;
+}
+
+export interface ListSupportedTabsResponse {
+  ok: boolean;
+  tabs?: SupportedTabInfo[];
+  error?: string;
+}
+
+export interface InsertIntoTabResponse {
+  ok: boolean;
+  method?: 'textarea' | 'contenteditable';
+  reason?: string;
+  message?: string;
+  error?: string;
 }
 
 export interface GenericAckResponse {

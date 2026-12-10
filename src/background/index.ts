@@ -1,3 +1,4 @@
+import { getAdapterByPlatform } from '@/adapters/registry';
 import { extractConversationId, normalizeConversationUrl } from '@/core/services/fingerprint';
 import { defaultSettingsRepository } from '@/core/storage/chromeStorage';
 import { defaultCheckpointRepository } from '@/core/storage/repositories/checkpointRepository';
@@ -7,10 +8,14 @@ import type {
   ExecuteJumpResult,
   ExtensionMessage,
   GenericAckResponse,
+  InsertIntoTabResponse,
   JumpToCheckpointResponse,
+  ListSupportedTabsResponse,
+  PageMessagesResponse,
   PendingJumpResponse,
   SaveCheckpointResponse,
   SettingsResponse,
+  SupportedTabInfo,
   UrlCheckpointsResponse,
 } from '@/types/messages';
 import type { Checkpoint, PendingJumpState } from '@/types/models';
@@ -169,6 +174,9 @@ chrome.runtime.onMessage.addListener(
         | SettingsResponse
         | JumpToCheckpointResponse
         | PendingJumpResponse
+        | ListSupportedTabsResponse
+        | PageMessagesResponse
+        | InsertIntoTabResponse
         | GenericAckResponse,
     ) => void,
   ) => {
@@ -302,6 +310,77 @@ chrome.runtime.onMessage.addListener(
       }
       sendResponse({ ok: true });
       return false;
+    }
+
+    if (message.type === 'LIST_SUPPORTED_TABS') {
+      chrome.tabs.query({}, (tabs) => {
+        const supported: SupportedTabInfo[] = [];
+        for (const tab of tabs) {
+          if (tab.id === undefined || !tab.url) continue;
+          const info = detectPlatformFromUrl(tab.url);
+          if (!info) continue;
+          supported.push({
+            tabId: tab.id,
+            title: tab.title ?? info.name,
+            url: tab.url,
+            platform: info.id,
+            active: Boolean(tab.active),
+            adapterReady: Boolean(getAdapterByPlatform(info.id)),
+          });
+        }
+        sendResponse({ ok: true, tabs: supported });
+      });
+      return true;
+    }
+
+    if (message.type === 'READ_TAB_CONVERSATION') {
+      chrome.tabs
+        .sendMessage(message.tabId, { type: 'GET_PAGE_MESSAGES' })
+        .then((res) => sendResponse(res as PageMessagesResponse))
+        .catch(() =>
+          sendResponse({
+            ok: false,
+            error:
+              'Unable to communicate with the selected tab. Reload the AI conversation tab and try again.',
+          }),
+        );
+      return true;
+    }
+
+    if (message.type === 'INSERT_INTO_TAB') {
+      chrome.tabs
+        .sendMessage(message.tabId, {
+          type: 'INSERT_INTO_COMPOSER',
+          text: message.text,
+        })
+        .then(async (res) => {
+          const typed = res as InsertIntoTabResponse | undefined;
+          if (typed?.ok && message.focusTab) {
+            await new Promise<void>((resolve) => {
+              chrome.tabs.update(message.tabId, { active: true }, (tab) => {
+                if (tab?.windowId !== undefined) {
+                  chrome.windows.update(tab.windowId, { focused: true }, () => resolve());
+                } else {
+                  resolve();
+                }
+              });
+            });
+          }
+          sendResponse(
+            typed ?? {
+              ok: false,
+              error: 'No response from target tab composer.',
+            },
+          );
+        })
+        .catch(() =>
+          sendResponse({
+            ok: false,
+            error:
+              'Unable to insert into the selected tab. Reload the AI conversation tab or use Copy Capsule manually.',
+          }),
+        );
+      return true;
     }
 
     sendResponse({ ok: false, error: `Unsupported message type: ${message.type}` });

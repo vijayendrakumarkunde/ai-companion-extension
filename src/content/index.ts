@@ -3,6 +3,7 @@ import type { ExtractedMessage, PlatformAdapter, SerializedPageMessage } from '@
 import type {
   ExecuteJumpResult,
   ExtensionMessage,
+  InsertIntoTabResponse,
   PageMessagesResponse,
   PageStatusResponse,
   PendingJumpResponse,
@@ -239,7 +240,12 @@ function bootstrapContentScript(): void {
       message: ExtensionMessage,
       _sender,
       sendResponse: (
-        response: PageStatusResponse | PageMessagesResponse | ExecuteJumpResult | { ok: boolean; error?: string },
+        response:
+          | PageStatusResponse
+          | PageMessagesResponse
+          | ExecuteJumpResult
+          | InsertIntoTabResponse
+          | { ok: boolean; error?: string },
       ) => void,
     ) => {
       const adapter = getCurrentAdapter();
@@ -293,6 +299,25 @@ function bootstrapContentScript(): void {
         }
         void executeJumpWithRetry(adapter, message.jump, autoHighlightOnJump).then(sendResponse);
         return true;
+      }
+
+      if (message?.type === 'INSERT_INTO_COMPOSER') {
+        if (!adapter) {
+          sendResponse({
+            ok: false,
+            reason: 'UNSUPPORTED_PLATFORM',
+            message: 'No platform adapter matches the current page.',
+          });
+          return false;
+        }
+        const result = adapter.insertIntoComposer(message.text);
+        if (result.ok) {
+          showContentToast('Inserted into composer — review and submit manually.', 'success');
+        } else {
+          showContentToast(result.message, 'error');
+        }
+        sendResponse(result);
+        return false;
       }
 
       sendResponse({ ok: false, error: 'Unsupported content script action.' });

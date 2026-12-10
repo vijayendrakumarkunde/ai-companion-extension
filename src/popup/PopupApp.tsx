@@ -14,6 +14,7 @@ import type { SerializedPageMessage } from '@/adapters/types';
 import { BrandMark } from '@/components/layout/BrandMark';
 import { Badge, Button, PlatformBadge, StatusBanner } from '@/components/ui';
 import { subscribeDataChanges } from '@/core/storage/chromeStorage';
+import { defaultCapsuleRepository } from '@/core/storage/repositories/capsuleRepository';
 import { defaultCheckpointRepository } from '@/core/storage/repositories/checkpointRepository';
 import { defaultNoteRepository } from '@/core/storage/repositories/noteRepository';
 import { STORE_NAMES } from '@/core/storage/types';
@@ -24,7 +25,7 @@ import type {
   PageMessagesResponse,
   SaveCheckpointResponse,
 } from '@/types/messages';
-import type { Checkpoint, Note } from '@/types/models';
+import type { Capsule, Checkpoint, Note } from '@/types/models';
 import { AIPlatform, detectPlatformFromUrl } from '@/types/platform';
 
 interface TabStatus {
@@ -50,6 +51,7 @@ export function PopupApp() {
   const [recentTab, setRecentTab] = useState<RecentSection>('checkpoints');
   const [recentNotes, setRecentNotes] = useState<Note[]>([]);
   const [recentCheckpoints, setRecentCheckpoints] = useState<Checkpoint[]>([]);
+  const [recentCapsules, setRecentCapsules] = useState<Capsule[]>([]);
 
   // Quick Save Checkpoint Picker State
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -112,7 +114,7 @@ export function PopupApp() {
 
     async function loadRecentItems() {
       try {
-        const [notes, checkpoints] = await Promise.all([
+        const [notes, checkpoints, capsules] = await Promise.all([
           defaultNoteRepository.listNotes({
             sortBy: 'updatedAt',
             sortDirection: 'desc',
@@ -123,10 +125,16 @@ export function PopupApp() {
             sortDirection: 'desc',
             pinnedFirst: true,
           }),
+          defaultCapsuleRepository.listCapsules({
+            sortBy: 'updatedAt',
+            sortDirection: 'desc',
+            pinnedFirst: true,
+          }),
         ]);
         if (active) {
           setRecentNotes(notes.slice(0, 4));
           setRecentCheckpoints(checkpoints.slice(0, 4));
+          setRecentCapsules(capsules.slice(0, 4));
         }
       } catch {
         // Keep empty list safely
@@ -137,7 +145,11 @@ export function PopupApp() {
     void loadRecentItems();
 
     const unsubscribe = subscribeDataChanges((evt) => {
-      if (evt.collection === STORE_NAMES.NOTES || evt.collection === STORE_NAMES.CHECKPOINTS) {
+      if (
+        evt.collection === STORE_NAMES.NOTES ||
+        evt.collection === STORE_NAMES.CHECKPOINTS ||
+        evt.collection === STORE_NAMES.CAPSULES
+      ) {
         void loadRecentItems();
       }
     });
@@ -343,10 +355,10 @@ export function PopupApp() {
             size="md"
             className="justify-between w-full"
             icon={<Layers className="h-4 w-4 text-ink-secondary" />}
-            onClick={() => openDashboardRoute('/capsules')}
+            onClick={() => openDashboardRoute('/capsules?action=create')}
           >
             <span className="flex-1 text-left">Create Conversation Capsule</span>
-            <span className="text-[11px] text-ink-muted">Phase 4</span>
+            <span className="text-[11px] text-accent font-medium">Ready</span>
           </Button>
         </div>
 
@@ -491,6 +503,34 @@ export function PopupApp() {
               </button>
             ))}
           </div>
+        ) : recentTab === 'capsules' && recentCapsules.length > 0 ? (
+          <div className="mt-3 space-y-1.5">
+            {recentCapsules.map((cap) => (
+              <button
+                key={cap.id}
+                type="button"
+                onClick={() => openDashboardRoute(`/capsules?id=${encodeURIComponent(cap.id)}`)}
+                className="w-full text-left rounded-lg border border-border bg-surface-subtle px-3 py-2 hover:border-border-strong hover:bg-surface transition-colors"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-xs font-medium text-ink-primary">
+                    {cap.title}
+                  </span>
+                  <Badge variant="accent">v{cap.version}</Badge>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2">
+                  {cap.sourcePlatform !== 'manual' ? (
+                    <PlatformBadge platform={cap.sourcePlatform} />
+                  ) : (
+                    <Badge variant="neutral">Manual</Badge>
+                  )}
+                  <span className="text-[10px] text-ink-muted">
+                    {formatRelativeTime(cap.updatedAt)}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
         ) : (
           <div className="mt-3 rounded-lg border border-dashed border-border bg-surface-subtle px-3 py-5 text-center">
             <Clock className="mx-auto h-4 w-4 text-ink-muted" aria-hidden="true" />
@@ -503,7 +543,8 @@ export function PopupApp() {
               {recentTab === 'checkpoints' &&
                 'Click the Checkpoint button on ChatGPT messages or use Quick Save above.'}
               {recentTab === 'notes' && 'Click "Quick Create Note" above to start writing.'}
-              {recentTab === 'capsules' && 'Capsule extraction & library activate in Phase 4.'}
+              {recentTab === 'capsules' &&
+                'Click "Create Conversation Capsule" above to capture context.'}
             </p>
           </div>
         )}

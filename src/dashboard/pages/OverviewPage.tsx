@@ -21,11 +21,12 @@ import {
   StatusBanner,
 } from '@/components/ui';
 import { subscribeDataChanges } from '@/core/storage/chromeStorage';
+import { defaultCapsuleRepository } from '@/core/storage/repositories/capsuleRepository';
 import { defaultCheckpointRepository } from '@/core/storage/repositories/checkpointRepository';
 import { defaultNoteRepository } from '@/core/storage/repositories/noteRepository';
 import { STORE_NAMES } from '@/core/storage/types';
 import { formatRelativeTime } from '@/core/utils/date';
-import type { Checkpoint, Note } from '@/types/models';
+import type { Capsule, Checkpoint, Note } from '@/types/models';
 import { SUPPORTED_PLATFORMS, type AIPlatform } from '@/types/platform';
 
 export function OverviewPage() {
@@ -34,6 +35,8 @@ export function OverviewPage() {
   const [notesCount, setNotesCount] = useState<number>(0);
   const [recentCheckpoints, setRecentCheckpoints] = useState<Checkpoint[]>([]);
   const [checkpointsCount, setCheckpointsCount] = useState<number>(0);
+  const [recentCapsules, setRecentCapsules] = useState<Capsule[]>([]);
+  const [capsulesCount, setCapsulesCount] = useState<number>(0);
   const [platformCounts, setPlatformCounts] = useState<Record<AIPlatform, number>>({
     chatgpt: 0,
     gemini: 0,
@@ -43,7 +46,15 @@ export function OverviewPage() {
 
   const loadStats = useCallback(async () => {
     try {
-      const [notes, totalNotes, checkpoints, totalCheckpoints, counts] = await Promise.all([
+      const [
+        notes,
+        totalNotes,
+        checkpoints,
+        totalCheckpoints,
+        capsules,
+        totalCapsules,
+        counts,
+      ] = await Promise.all([
         defaultNoteRepository.listNotes({
           sortBy: 'updatedAt',
           sortDirection: 'desc',
@@ -56,12 +67,20 @@ export function OverviewPage() {
           pinnedFirst: false,
         }),
         defaultCheckpointRepository.countCheckpoints(),
+        defaultCapsuleRepository.listCapsules({
+          sortBy: 'updatedAt',
+          sortDirection: 'desc',
+          pinnedFirst: false,
+        }),
+        defaultCapsuleRepository.countCapsules(),
         defaultCheckpointRepository.getPlatformCounts(),
       ]);
       setRecentNotes(notes.slice(0, 4));
       setNotesCount(totalNotes);
       setRecentCheckpoints(checkpoints.slice(0, 4));
       setCheckpointsCount(totalCheckpoints);
+      setRecentCapsules(capsules.slice(0, 4));
+      setCapsulesCount(totalCapsules);
       setPlatformCounts(counts);
     } catch {
       // Keep UI clean if storage initialization fails on preview
@@ -71,7 +90,11 @@ export function OverviewPage() {
   useEffect(() => {
     void loadStats();
     return subscribeDataChanges((evt) => {
-      if (evt.collection === STORE_NAMES.NOTES || evt.collection === STORE_NAMES.CHECKPOINTS) {
+      if (
+        evt.collection === STORE_NAMES.NOTES ||
+        evt.collection === STORE_NAMES.CHECKPOINTS ||
+        evt.collection === STORE_NAMES.CAPSULES
+      ) {
         void loadStats();
       }
     });
@@ -104,7 +127,7 @@ export function OverviewPage() {
               variant="primary"
               size="sm"
               icon={<Layers className="h-3.5 w-3.5" />}
-              onClick={() => navigate('/capsules')}
+              onClick={() => navigate('/capsules?action=create')}
             >
               Create Capsule
             </Button>
@@ -114,8 +137,8 @@ export function OverviewPage() {
 
       <StatusBanner
         tone="info"
-        title="Phase 3 Active: Message Checkpoints & ChatGPT Integration Live"
-        message="Independent Notes and Message Checkpoints (with ChatGPT page injection, duplicate prevention, and Jump-to-Message fallback) are active. Conversation Capsules (Phase 4) and Gemini/Claude/Perplexity adapters (Phase 5) follow next."
+        title="Phase 4 Active: Checkpoints, Notes, and Conversation Capsules Live"
+        message="All three core collections—Message Checkpoints, Independent Notes, and Conversation Capsules (with provider-assisted prompts, local draft fallback, version history, and ChatGPT transfer)—are ready. Gemini, Claude, and Perplexity adapters arrive in Phase 5."
       />
 
       {/* Top Metrics */}
@@ -134,8 +157,8 @@ export function OverviewPage() {
         />
         <StatCard
           label="Total Capsules"
-          value={0}
-          hint="Activates in Phase 4"
+          value={capsulesCount}
+          hint="Portable context with version history"
           icon={<Layers className="h-4 w-4" />}
         />
       </div>
@@ -300,12 +323,51 @@ export function OverviewPage() {
             </Button>
           </CardHeader>
           <CardBody>
-            <EmptyState
-              icon={<Layers className="h-4 w-4" />}
-              title="No capsules yet"
-              description="Portable conversation context summaries and version snapshots will appear here."
-              className="py-8"
-            />
+            {recentCapsules.length === 0 ? (
+              <EmptyState
+                icon={<Layers className="h-4 w-4" />}
+                title="No capsules yet"
+                description="Portable conversation context summaries and version snapshots will appear here."
+                actions={
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => navigate('/capsules?action=create')}
+                  >
+                    Create first capsule
+                  </Button>
+                }
+                className="py-8"
+              />
+            ) : (
+              <div className="space-y-2">
+                {recentCapsules.map((cap) => (
+                  <button
+                    key={cap.id}
+                    type="button"
+                    onClick={() => navigate(`/capsules?id=${encodeURIComponent(cap.id)}`)}
+                    className="w-full text-left rounded-lg border border-border bg-surface-subtle px-3 py-2.5 hover:border-border-strong hover:bg-surface transition-colors"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-semibold text-ink-primary">
+                        {cap.title}
+                      </span>
+                      <Badge variant="accent">v{cap.version}</Badge>
+                    </div>
+                    <div className="mt-1.5 flex items-center justify-between gap-2">
+                      {cap.sourcePlatform !== 'manual' ? (
+                        <PlatformBadge platform={cap.sourcePlatform} />
+                      ) : (
+                        <Badge variant="neutral">Manual</Badge>
+                      )}
+                      <span className="text-[10px] text-ink-muted">
+                        {formatRelativeTime(cap.updatedAt)}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
           </CardBody>
         </Card>
       </div>

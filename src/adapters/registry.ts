@@ -1,9 +1,15 @@
 import { detectPlatformFromUrl, type AIPlatform } from '@/types/platform';
 import { chatGptAdapter } from './chatgpt';
+import { claudeAdapter } from './claude';
+import { geminiAdapter } from './gemini';
+import { perplexityAdapter } from './perplexity';
 import type { PlatformAdapter } from './types';
 
-const adapters: Partial<Record<AIPlatform, PlatformAdapter>> = {
+const adapters: Record<AIPlatform, PlatformAdapter> = {
   chatgpt: chatGptAdapter,
+  gemini: geminiAdapter,
+  claude: claudeAdapter,
+  perplexity: perplexityAdapter,
 };
 
 export function getAdapterByPlatform(platform: AIPlatform): PlatformAdapter | null {

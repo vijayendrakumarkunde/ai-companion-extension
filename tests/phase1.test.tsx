@@ -16,7 +16,7 @@ describe('Phase 1 — Environment, Manifest V3, Design System & Shells', () => {
     expect(manifest.name).toContain('AI Companion');
     expect(manifest.action.default_popup).toBe('popup.html');
     expect(manifest.background.service_worker).toBe('background.js');
-    expect(manifest.permissions).toEqual(['storage', 'tabs']);
+    expect(manifest.permissions).toEqual(['storage', 'tabs', 'scripting']);
     expect(manifest.host_permissions).not.toContain('<all_urls>');
     expect(manifest.content_scripts[0].js).toEqual(['content.js']);
   });

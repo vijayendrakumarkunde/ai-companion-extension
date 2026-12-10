@@ -70,6 +70,25 @@ function notifyPlatformTabsCheckpointsUpdated(): void {
   });
 }
 
+async function sendToTabWithAutoInject<T>(
+  tabId: number,
+  message: ExtensionMessage,
+): Promise<T> {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, message)) as T;
+  } catch {
+    if (chrome.scripting?.executeScript) {
+      await chrome.scripting.executeScript({
+        target: { tabId },
+        files: ['content.js'],
+      });
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      return (await chrome.tabs.sendMessage(tabId, message)) as T;
+    }
+    throw new Error('Content script unavailable on tab.');
+  }
+}
+
 async function handleJumpToCheckpoint(checkpointId: string): Promise<JumpToCheckpointResponse> {
   const checkpoint = await defaultCheckpointRepository.getCheckpointById(checkpointId);
   if (!checkpoint) {
@@ -112,10 +131,13 @@ async function handleJumpToCheckpoint(checkpointId: string): Promise<JumpToCheck
     });
 
     try {
-      const execResult = (await chrome.tabs.sendMessage(matchingTab.id, {
-        type: 'EXECUTE_CHECKPOINT_JUMP',
-        jump,
-      })) as ExecuteJumpResult | undefined;
+      const execResult = await sendToTabWithAutoInject<ExecuteJumpResult | undefined>(
+        matchingTab.id,
+        {
+          type: 'EXECUTE_CHECKPOINT_JUMP',
+          jump,
+        },
+      );
 
       await defaultSettingsRepository.setPendingJump(null);
 
@@ -160,6 +182,19 @@ async function handleJumpToCheckpoint(checkpointId: string): Promise<JumpToCheck
 
 chrome.runtime.onInstalled.addListener((details) => {
   console.info('[AI Companion] Extension installed/updated:', details.reason);
+  if (!chrome.tabs?.query || !chrome.scripting?.executeScript) return;
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs) {
+      if (tab.id !== undefined && !tab.discarded && detectPlatformFromUrl(tab.url)) {
+        chrome.scripting
+          .executeScript({
+            target: { tabId: tab.id },
+            files: ['content.js'],
+          })
+          .catch(() => {});
+      }
+    }
+  });
 });
 
 chrome.runtime.onMessage.addListener(
@@ -334,9 +369,10 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'READ_TAB_CONVERSATION') {
-      chrome.tabs
-        .sendMessage(message.tabId, { type: 'GET_PAGE_MESSAGES' })
-        .then((res) => sendResponse(res as PageMessagesResponse))
+      sendToTabWithAutoInject<PageMessagesResponse>(message.tabId, {
+        type: 'GET_PAGE_MESSAGES',
+      })
+        .then((res) => sendResponse(res))
         .catch(() =>
           sendResponse({
             ok: false,
@@ -348,11 +384,10 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'INSERT_INTO_TAB') {
-      chrome.tabs
-        .sendMessage(message.tabId, {
-          type: 'INSERT_INTO_COMPOSER',
-          text: message.text,
-        })
+      sendToTabWithAutoInject<InsertIntoTabResponse | undefined>(message.tabId, {
+        type: 'INSERT_INTO_COMPOSER',
+        text: message.text,
+      })
         .then(async (res) => {
           const typed = res as InsertIntoTabResponse | undefined;
           if (typed?.ok && message.focusTab) {

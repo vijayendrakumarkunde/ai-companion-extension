@@ -8,6 +8,7 @@ import {
   defaultLocateCheckpoint,
   defaultObserveConversation,
   extractCleanElementText,
+  filterTopLevelElements,
   isSameConversationUrl,
   setComposerTextSafely,
 } from './base';
@@ -24,8 +25,10 @@ import type {
 const CHATGPT_COMPOSER_SELECTORS = [
   '#prompt-textarea',
   'div[contenteditable="true"][id="prompt-textarea"]',
+  'main div.ProseMirror[contenteditable="true"]',
   'form textarea[data-id]',
   'form div[contenteditable="true"][role="textbox"]',
+  'form [contenteditable="true"]',
   'form textarea',
 ];
 
@@ -37,6 +40,10 @@ const CHATGPT_IGNORE_IN_TEXT = [
 ];
 
 function inferRoleFromTurn(turnEl: HTMLElement): MessageRole | null {
+  const dataTurn = turnEl.getAttribute('data-turn');
+  if (dataTurn === 'user') return 'user';
+  if (dataTurn === 'assistant') return 'assistant';
+
   const explicitRoleNode = turnEl.querySelector<HTMLElement>('[data-message-author-role]');
   const attrRole =
     turnEl.getAttribute('data-message-author-role') ??
@@ -48,9 +55,26 @@ function inferRoleFromTurn(turnEl: HTMLElement): MessageRole | null {
   if (testId.includes('user')) return 'user';
   if (testId.includes('assistant')) return 'assistant';
 
-  const heading = turnEl.querySelector('h5, h6, .sr-only')?.textContent?.toLowerCase() ?? '';
-  if (heading.includes('you said')) return 'user';
-  if (heading.includes('chatgpt said')) return 'assistant';
+  const heading =
+    turnEl.querySelector('h4, h5, h6, .sr-only')?.textContent?.toLowerCase() ?? '';
+  if (heading.includes('you said') || heading === 'you:') return 'user';
+  if (heading.includes('chatgpt said') || heading === 'chatgpt:') return 'assistant';
+
+  // Structural markers used by ChatGPT turns when explicit role attributes are absent
+  if (
+    turnEl.querySelector(
+      '.markdown, .prose, [data-testid*="good-response"], [data-testid*="bad-response"], [aria-label*="Read aloud" i], [class*="agent-turn"]',
+    )
+  ) {
+    return 'assistant';
+  }
+  if (
+    turnEl.querySelector(
+      '.whitespace-pre-wrap, [class*="user-message-bubble"], [data-multiline]',
+    )
+  ) {
+    return 'user';
+  }
 
   return null;
 }
@@ -68,6 +92,12 @@ function findMessageContentNode(container: HTMLElement): HTMLElement {
     }
   }
   return container;
+}
+
+function isExcludedChatGptNode(el: HTMLElement): boolean {
+  return Boolean(
+    el.closest(`[${COMPANION_UI_ATTR}], form, nav, aside, [contenteditable="true"], [role="textbox"]`),
+  );
 }
 
 export class ChatGPTAdapter implements PlatformAdapter {
@@ -139,10 +169,12 @@ export class ChatGPTAdapter implements PlatformAdapter {
       actionAnchor: HTMLElement;
     }> = [];
 
-    // Primary strategy: nodes explicitly tagged with data-message-author-role
-    const roleNodes = Array.from(
-      document.querySelectorAll<HTMLElement>('[data-message-author-role]'),
-    ).filter((el) => !el.closest(`[${COMPANION_UI_ATTR}]`));
+    // Tier 1: nodes explicitly tagged with data-message-author-role
+    const roleNodes = filterTopLevelElements(
+      Array.from(document.querySelectorAll<HTMLElement>('[data-message-author-role]')).filter(
+        (el) => !isExcludedChatGptNode(el),
+      ),
+    );
 
     if (roleNodes.length > 0) {
       for (const node of roleNodes) {
@@ -150,9 +182,12 @@ export class ChatGPTAdapter implements PlatformAdapter {
         if (rawRole !== 'user' && rawRole !== 'assistant') continue;
 
         const turnContainer =
-          node.closest<HTMLElement>('article, [data-testid^="conversation-turn-"]') ?? node;
+          node.closest<HTMLElement>('article, [data-testid^="conversation-turn-"], [data-turn-id]') ??
+          node;
         const contentNode = findMessageContentNode(node);
-        const content = extractCleanElementText(contentNode, CHATGPT_IGNORE_IN_TEXT);
+        const content =
+          extractCleanElementText(contentNode, CHATGPT_IGNORE_IN_TEXT) ||
+          extractCleanElementText(node, CHATGPT_IGNORE_IN_TEXT);
         if (!content) continue;
 
         collected.push({
@@ -163,19 +198,27 @@ export class ChatGPTAdapter implements PlatformAdapter {
           actionAnchor: turnContainer,
         });
       }
-      return attachContextAndFingerprints(collected);
+      if (collected.length > 0) {
+        return attachContextAndFingerprints(collected);
+      }
     }
 
-    // Secondary resilient fallback: conversation turn articles
-    const turnNodes = Array.from(
-      document.querySelectorAll<HTMLElement>('article[data-testid^="conversation-turn-"]'),
-    ).filter((el) => !el.closest(`[${COMPANION_UI_ATTR}]`));
+    // Tier 2 & 3: conversation turn containers (data-turn, data-testid, data-turn-id, main article)
+    const turnNodes = filterTopLevelElements(
+      Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '[data-turn="user"], [data-turn="assistant"], article[data-testid^="conversation-turn-"], [data-testid^="conversation-turn-"], [data-turn-id], main article',
+        ),
+      ).filter((el) => !isExcludedChatGptNode(el)),
+    );
 
     for (const turn of turnNodes) {
       const role = inferRoleFromTurn(turn);
       if (!role) continue;
       const contentNode = findMessageContentNode(turn);
-      const content = extractCleanElementText(contentNode, CHATGPT_IGNORE_IN_TEXT);
+      const content =
+        extractCleanElementText(contentNode, CHATGPT_IGNORE_IN_TEXT) ||
+        extractCleanElementText(turn, CHATGPT_IGNORE_IN_TEXT);
       if (!content) continue;
 
       collected.push({
@@ -184,6 +227,39 @@ export class ChatGPTAdapter implements PlatformAdapter {
         content,
         element: turn,
         actionAnchor: turn,
+      });
+    }
+
+    if (collected.length > 0) {
+      return attachContextAndFingerprints(collected);
+    }
+
+    // Tier 4: direct structural fallback inside main (assistant .markdown vs user bubbles)
+    const mainEl = document.querySelector<HTMLElement>('main') ?? document.body;
+    if (!mainEl) return [];
+
+    const structuralNodes = filterTopLevelElements(
+      Array.from(
+        mainEl.querySelectorAll<HTMLElement>(
+          '.markdown, [class*="user-message-bubble"], .whitespace-pre-wrap',
+        ),
+      ).filter((el) => !isExcludedChatGptNode(el)),
+    );
+
+    for (const node of structuralNodes) {
+      const isAssistant = node.matches('.markdown') || Boolean(node.closest('.markdown'));
+      const role: MessageRole = isAssistant ? 'assistant' : 'user';
+      const content = extractCleanElementText(node, CHATGPT_IGNORE_IN_TEXT);
+      if (!content) continue;
+      const anchor =
+        node.closest<HTMLElement>('article, [data-testid^="conversation-turn-"], [data-message-id]') ??
+        node;
+      collected.push({
+        index: collected.length,
+        role,
+        content,
+        element: anchor,
+        actionAnchor: anchor,
       });
     }
 

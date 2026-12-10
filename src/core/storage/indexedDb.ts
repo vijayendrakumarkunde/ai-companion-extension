@@ -77,6 +77,9 @@ export function openAICompanionDb(): Promise<IDBDatabase> {
         db.close();
         dbPromise = null;
       };
+      db.onclose = () => {
+        dbPromise = null;
+      };
       resolve(db);
     };
 

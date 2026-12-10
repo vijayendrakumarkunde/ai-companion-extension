@@ -5,16 +5,25 @@ import type { PendingJumpState } from '@/types/models';
 
 const BUTTON_HOST_ATTR = 'data-ai-companion-btn';
 const OVERLAY_HOST_ID = 'ai-companion-overlay-root';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
-const BOOKMARK_SVG = `
-<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
-</svg>`;
+function createBookmarkSvg(filled: boolean): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', filled ? 'currentColor' : 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
 
-const BOOKMARK_FILLED_SVG = `
-<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  <path d="m19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z"/>
-</svg>`;
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z');
+  svg.appendChild(path);
+  return svg;
+}
 
 const BUTTON_STYLES = `
 :host {
@@ -222,6 +231,8 @@ export function reconcileCheckpointButtons(
       row.setAttribute(COMPANION_UI_ATTR, 'button-row');
       row.setAttribute(BUTTON_HOST_ATTR, 'true');
       row.style.display = 'flex';
+      row.style.width = '100%';
+      row.style.clear = 'both';
       row.style.justifyContent = 'flex-end';
       row.style.marginTop = '4px';
       row.style.marginBottom = '4px';
@@ -255,9 +266,15 @@ export function reconcileCheckpointButtons(
     btn.title = isSaved
       ? 'Saved in AI Companion Checkpoints'
       : 'Save this message as an AI Companion Checkpoint';
-    btn.innerHTML = `${isSaved ? BOOKMARK_FILLED_SVG : BOOKMARK_SVG}<span>${
-      isSaved ? 'Saved' : 'Checkpoint'
-    }</span>`;
+
+    // Trusted-Types-safe DOM construction (avoids innerHTML errors on strict sites like Gemini)
+    while (btn.firstChild) {
+      btn.removeChild(btn.firstChild);
+    }
+    btn.appendChild(createBookmarkSvg(isSaved));
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = isSaved ? 'Saved' : 'Checkpoint';
+    btn.appendChild(labelSpan);
 
     btn.onclick = async (event) => {
       event.preventDefault();

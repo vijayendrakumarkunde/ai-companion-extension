@@ -1,3 +1,4 @@
+import { collectDomStructureDiagnostics } from '@/adapters/base';
 import { getAdapterForUrl } from '@/adapters/registry';
 import type { ExtractedMessage, PlatformAdapter, SerializedPageMessage } from '@/adapters/types';
 import type {
@@ -42,7 +43,7 @@ async function executeJumpWithRetry(
     const message =
       'This tab is not displaying the original conversation URL. Showing saved checkpoint content instead.';
     showJumpFallbackCard(jump, message, () => {
-      void chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD', route: '/checkpoints' });
+      chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD', route: '/checkpoints' }).catch(() => {});
     });
     return {
       ok: false,
@@ -94,7 +95,7 @@ async function executeJumpWithRetry(
 
   const reasonMsg = lastResult.message;
   showJumpFallbackCard(jump, reasonMsg, () => {
-    void chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD', route: '/checkpoints' });
+    chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD', route: '/checkpoints' }).catch(() => {});
   });
   return {
     ok: false,
@@ -105,14 +106,38 @@ async function executeJumpWithRetry(
 }
 
 function bootstrapContentScript(): void {
+  const globalFlag = window as unknown as { __aiCompanionBooted?: boolean };
+  if (globalFlag.__aiCompanionBooted) {
+    return;
+  }
+  globalFlag.__aiCompanionBooted = true;
+
   let activeUrl = window.location.href;
   let savedFingerprints = new Set<string>();
   let controlsEnabled = true;
   let autoHighlightOnJump = true;
 
+  const isContextAlive = (): boolean =>
+    typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+
+  let stopObserving = () => {};
+  let urlWatcher: ReturnType<typeof setInterval> | null = null;
+
+  const cleanupLifecycle = () => {
+    if (urlWatcher) {
+      clearInterval(urlWatcher);
+      urlWatcher = null;
+    }
+    stopObserving();
+  };
+
   const getCurrentAdapter = (): PlatformAdapter | null => getAdapterForUrl(window.location.href);
 
   const loadSettingsAndBookmarks = async () => {
+    if (!isContextAlive()) {
+      cleanupLifecycle();
+      return;
+    }
     const adapter = getCurrentAdapter();
     if (!adapter) return;
 
@@ -180,23 +205,36 @@ function bootstrapContentScript(): void {
   };
 
   const syncPageControls = () => {
-    const adapter = getCurrentAdapter();
-    if (!adapter || !controlsEnabled) {
-      clearInjectedCheckpointButtons();
+    if (!isContextAlive()) {
+      cleanupLifecycle();
       return;
     }
+    try {
+      const adapter = getCurrentAdapter();
+      if (!adapter || !controlsEnabled) {
+        clearInjectedCheckpointButtons();
+        return;
+      }
 
-    const messages = adapter.getMessages();
-    reconcileCheckpointButtons(messages, savedFingerprints, handleSaveMessageClick);
+      const messages = adapter.getMessages();
+      reconcileCheckpointButtons(messages, savedFingerprints, handleSaveMessageClick);
+    } catch (error) {
+      console.warn('[AI Companion] Failed to reconcile page controls:', error);
+    }
   };
 
   const refreshAll = async () => {
+    if (!isContextAlive()) {
+      cleanupLifecycle();
+      return;
+    }
     await loadSettingsAndBookmarks();
     syncPageControls();
   };
 
   // Initial load + check for any pending Jump-to-Message opened in a new tab
   void refreshAll().then(async () => {
+    if (!isContextAlive()) return;
     const adapter = getCurrentAdapter();
     if (!adapter) return;
 
@@ -216,8 +254,12 @@ function bootstrapContentScript(): void {
 
   // Observe host SPA DOM changes and URL switches cleanly
   const initialAdapter = getCurrentAdapter();
-  const stopObserving = initialAdapter
+  stopObserving = initialAdapter
     ? initialAdapter.observeConversation(() => {
+        if (!isContextAlive()) {
+          cleanupLifecycle();
+          return;
+        }
         if (window.location.href !== activeUrl) {
           activeUrl = window.location.href;
           void refreshAll();
@@ -228,12 +270,27 @@ function bootstrapContentScript(): void {
     : () => {};
 
   const handlePopState = () => {
+    if (!isContextAlive()) {
+      cleanupLifecycle();
+      return;
+    }
     if (window.location.href !== activeUrl) {
       activeUrl = window.location.href;
       void refreshAll();
     }
   };
   window.addEventListener('popstate', handlePopState);
+
+  urlWatcher = setInterval(() => {
+    if (!isContextAlive()) {
+      cleanupLifecycle();
+      return;
+    }
+    if (window.location.href !== activeUrl) {
+      activeUrl = window.location.href;
+      void refreshAll();
+    }
+  }, 900);
 
   chrome.runtime.onMessage.addListener(
     (
@@ -277,6 +334,10 @@ function bootstrapContentScript(): void {
           meta,
           messages: serializeMessages(messages),
           capabilities: adapter.getCapabilities(),
+          diagnostics:
+            messages.length === 0
+              ? collectDomStructureDiagnostics(adapter.platform)
+              : undefined,
         });
         return false;
       }
@@ -325,8 +386,8 @@ function bootstrapContentScript(): void {
     },
   );
 
-  window.addEventListener('unload', () => {
-    stopObserving();
+  window.addEventListener('pagehide', () => {
+    cleanupLifecycle();
     window.removeEventListener('popstate', handlePopState);
   });
 }

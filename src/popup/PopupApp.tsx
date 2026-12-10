@@ -20,6 +20,7 @@ import { defaultNoteRepository } from '@/core/storage/repositories/noteRepositor
 import { STORE_NAMES } from '@/core/storage/types';
 import { formatRelativeTime } from '@/core/utils/date';
 import { isExtensionContext, openDashboardRoute } from '@/core/utils/extension';
+import { copyTextToClipboard } from '@/core/utils/clipboard';
 import type {
   ActiveTabContextResponse,
   PageMessagesResponse,
@@ -59,6 +60,8 @@ export function PopupApp() {
   const [pageMessages, setPageMessages] = useState<SerializedPageMessage[]>([]);
   const [pageTitle, setPageTitle] = useState<string>('');
   const [savedFingerprints, setSavedFingerprints] = useState<Set<string>>(new Set());
+  const [pageDiagnostics, setPageDiagnostics] = useState<string | null>(null);
+  const [copiedDiagnostics, setCopiedDiagnostics] = useState(false);
   const [popupNotice, setPopupNotice] = useState<{
     tone: 'info' | 'success' | 'error';
     text: string;
@@ -162,6 +165,8 @@ export function PopupApp() {
 
   const handleQuickSaveCheckpoint = async () => {
     setPopupNotice(null);
+    setPageDiagnostics(null);
+    setCopiedDiagnostics(false);
 
     if (!tabStatus.inExtension || tabStatus.tabId === null) {
       await openDashboardRoute('/checkpoints');
@@ -171,15 +176,16 @@ export function PopupApp() {
     if (!tabStatus.platform) {
       setPopupNotice({
         tone: 'info',
-        text: 'Open a ChatGPT conversation tab to bookmark a message, or view saved checkpoints in the Dashboard.',
+        text: 'Open a supported AI tab (ChatGPT, Gemini, Claude, or Perplexity) to bookmark a message, or view saved checkpoints in the Dashboard.',
       });
       return;
     }
 
     setPickerLoading(true);
     try {
-      const res = (await chrome.tabs.sendMessage(tabStatus.tabId, {
-        type: 'GET_PAGE_MESSAGES',
+      const res = (await chrome.runtime.sendMessage({
+        type: 'READ_TAB_CONVERSATION',
+        tabId: tabStatus.tabId,
       })) as PageMessagesResponse | undefined;
 
       if (!res?.ok || !res.messages) {
@@ -194,6 +200,7 @@ export function PopupApp() {
       }
 
       if (res.messages.length === 0) {
+        setPageDiagnostics(res.diagnostics ?? null);
         setPopupNotice({
           tone: 'info',
           text: 'No conversation messages were detected on this page yet.',
@@ -316,34 +323,51 @@ export function PopupApp() {
       </section>
 
       {popupNotice ? (
-        <div className="px-4 pt-3">
-          <StatusBanner tone={popupNotice.tone} message={popupNotice.text} />
+        <div className="px-4 pt-3 space-y-2">
+          <StatusBanner
+            tone={popupNotice.tone}
+            message={popupNotice.text}
+            action={
+              pageDiagnostics ? (
+                <Button
+                  variant="secondary"
+                  size="xs"
+                  onClick={async () => {
+                    const res = await copyTextToClipboard(pageDiagnostics);
+                    if (res.ok) setCopiedDiagnostics(true);
+                  }}
+                >
+                  {copiedDiagnostics ? 'Copied' : 'Copy Diagnostics'}
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
       ) : null}
 
       {/* Quick Actions */}
-      <section className="p-4 space-y-2 border-b border-border-subtle">
+      <section className="p-3 space-y-1.5 border-b border-border-subtle">
         <p className="text-[11px] font-medium uppercase tracking-wider text-ink-muted">
           Quick Actions
         </p>
-        <div className="grid grid-cols-1 gap-2">
+        <div className="grid grid-cols-1 gap-1.5">
           <Button
             variant="secondary"
-            size="md"
+            size="sm"
             loading={pickerLoading}
-            className="justify-between w-full"
+            className="justify-between w-full h-9"
             icon={<Bookmark className="h-4 w-4 text-accent" />}
             onClick={() => void handleQuickSaveCheckpoint()}
           >
             <span className="flex-1 text-left">Quick Save Checkpoint</span>
             <span className="text-[11px] text-accent font-medium">
-              {tabStatus.platform === 'chatgpt' ? 'Capture' : 'Open'}
+              {tabStatus.platform ? 'Capture' : 'Open'}
             </span>
           </Button>
           <Button
             variant="secondary"
-            size="md"
-            className="justify-between w-full"
+            size="sm"
+            className="justify-between w-full h-9"
             icon={<FileText className="h-4 w-4 text-ink-secondary" />}
             onClick={() => openDashboardRoute('/notes?action=new')}
           >
@@ -352,8 +376,8 @@ export function PopupApp() {
           </Button>
           <Button
             variant="secondary"
-            size="md"
-            className="justify-between w-full"
+            size="sm"
+            className="justify-between w-full h-9"
             icon={<Layers className="h-4 w-4 text-ink-secondary" />}
             onClick={() => openDashboardRoute('/capsules?action=create')}
           >
@@ -541,7 +565,7 @@ export function PopupApp() {
             </p>
             <p className="mt-0.5 text-[11px] text-ink-muted">
               {recentTab === 'checkpoints' &&
-                'Click the Checkpoint button on ChatGPT messages or use Quick Save above.'}
+                'Click the Checkpoint button on any supported AI chat or use Quick Save above.'}
               {recentTab === 'notes' && 'Click "Quick Create Note" above to start writing.'}
               {recentTab === 'capsules' &&
                 'Click "Create Conversation Capsule" above to capture context.'}

@@ -175,9 +175,9 @@ export function SettingsPage() {
               </p>
             </div>
             <div className="rounded-lg border border-border bg-surface-subtle p-3">
-              <p className="font-semibold text-ink-primary">`tabs` + 4 Scoped Hosts</p>
+              <p className="font-semibold text-ink-primary">`tabs` + `scripting` + 4 Scoped Hosts</p>
               <p className="mt-0.5 leading-5">
-                Access is restricted strictly to ChatGPT, Gemini, Claude, and Perplexity—never `&lt;all_urls&gt;`.
+                Access is restricted strictly to ChatGPT, Gemini, Claude, and Perplexity—never `&lt;all_urls&gt;`. `scripting` activates controls on already-open AI tabs after install/reload.
               </p>
             </div>
 

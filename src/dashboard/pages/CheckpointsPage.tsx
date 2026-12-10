@@ -393,7 +393,7 @@ export function CheckpointsPage({
                 <Bookmark className="mx-auto h-5 w-5 text-ink-muted" aria-hidden="true" />
                 <p className="text-xs font-medium text-ink-primary">No matching checkpoints</p>
                 <p className="text-[11px] text-ink-muted">
-                  Open a supported AI chat (ChatGPT active now) and click the Checkpoint button beside any message.
+                  Open a ChatGPT, Gemini, Claude, or Perplexity conversation and click Checkpoint beside any message.
                 </p>
               </div>
             ) : (
@@ -446,7 +446,7 @@ export function CheckpointsPage({
             <EmptyState
               icon={<Bookmark className="h-5 w-5" />}
               title="No checkpoint selected"
-              description="Save a checkpoint from a ChatGPT conversation using the on-page Checkpoint button or the extension popup, then search, organize, and jump back anytime."
+              description="Save a checkpoint from ChatGPT, Gemini, Claude, or Perplexity using the on-page Checkpoint button or the extension popup, then search, organize, and jump back anytime."
             />
           ) : (
             <div className="rounded-xl border border-border bg-surface shadow-xs overflow-hidden">

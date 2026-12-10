@@ -67,6 +67,7 @@ export interface PageMessagesResponse {
   meta?: ConversationMeta;
   messages?: SerializedPageMessage[];
   capabilities?: PlatformCapabilities;
+  diagnostics?: string;
   error?: string;
 }
 

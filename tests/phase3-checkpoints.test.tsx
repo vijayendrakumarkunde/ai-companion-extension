@@ -233,6 +233,25 @@ describe('Phase 3 — Message Checkpoints, Fingerprinting, and ChatGPT Adapter',
     expect(overlay?.shadowRoot?.textContent).toContain('MV3 service workers are event-driven');
   });
 
+  it('detects ChatGPT turns even when data-message-author-role is absent using structural fallbacks', () => {
+    document.body.innerHTML = `
+      <main>
+        <article data-testid="conversation-turn-1">
+          <div class="whitespace-pre-wrap">Best places near Hyderabad?</div>
+        </article>
+        <article data-testid="conversation-turn-2">
+          <div class="markdown"><p>Mahavir Harina Vanasthali National Park is a top spot.</p></div>
+        </article>
+      </main>
+    `;
+    const messages = chatGptAdapter.getMessages();
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.role).toBe('user');
+    expect(messages[0]?.content).toBe('Best places near Hyderabad?');
+    expect(messages[1]?.role).toBe('assistant');
+    expect(messages[1]?.content).toContain('Mahavir Harina Vanasthali National Park');
+  });
+
   it('handles missing ChatGPT selectors gracefully without throwing', () => {
     document.body.innerHTML = '<main><p>Changed layout</p></main>';
     const caps = chatGptAdapter.getCapabilities();

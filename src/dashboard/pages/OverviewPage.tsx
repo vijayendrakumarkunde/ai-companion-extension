@@ -137,8 +137,8 @@ export function OverviewPage() {
 
       <StatusBanner
         tone="info"
-        title="Phase 4 Active: Checkpoints, Notes, and Conversation Capsules Live"
-        message="All three core collections—Message Checkpoints, Independent Notes, and Conversation Capsules (with provider-assisted prompts, local draft fallback, version history, and ChatGPT transfer)—are ready. Gemini, Claude, and Perplexity adapters arrive in Phase 5."
+        title="Phase 5 Active: All 4 AI Platforms Integrated"
+        message="Checkpoints, Independent Notes, Conversation Capsules, and platform adapters for ChatGPT, Google Gemini, Claude, and Perplexity are live. Global Search and full workspace backup arrive in Phase 6."
       />
 
       {/* Top Metrics */}
@@ -146,7 +146,7 @@ export function OverviewPage() {
         <StatCard
           label="Total Checkpoints"
           value={checkpointsCount}
-          hint="ChatGPT active • More platforms in Phase 5"
+          hint="ChatGPT, Gemini, Claude, Perplexity"
           icon={<Bookmark className="h-4 w-4" />}
         />
         <StatCard
@@ -191,8 +191,8 @@ export function OverviewPage() {
                     <p className="text-[11px] text-ink-muted truncate">
                       {platform.domains.join(', ')}
                     </p>
-                    <span className="text-[10px] text-ink-muted shrink-0">
-                      {platform.id === 'chatgpt' ? 'Active' : 'Phase 5'}
+                    <span className="text-[10px] font-medium text-emerald-700 shrink-0">
+                      Active
                     </span>
                   </div>
                 </div>
@@ -220,7 +220,7 @@ export function OverviewPage() {
               <EmptyState
                 icon={<Bookmark className="h-4 w-4" />}
                 title="No checkpoints yet"
-                description="Bookmark messages directly on ChatGPT to revisit them here."
+                description="Bookmark messages on ChatGPT, Gemini, Claude, or Perplexity to revisit them here."
                 className="py-8"
               />
             ) : (

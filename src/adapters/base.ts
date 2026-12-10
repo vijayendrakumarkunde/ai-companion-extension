@@ -106,6 +106,58 @@ export function extractCleanElementText(
     .trim();
 }
 
+export function filterTopLevelElements(elements: HTMLElement[]): HTMLElement[] {
+  const set = new Set(elements);
+  return elements.filter((el) => {
+    let parent = el.parentElement;
+    while (parent) {
+      if (set.has(parent)) return false;
+      parent = parent.parentElement;
+    }
+    return true;
+  });
+}
+
+/**
+ * Privacy-safe DOM structure summary (tags, attribute names/testids, class prefixes ONLY;
+ * never extracts user conversation text) to help diagnose selector shifts.
+ */
+export function collectDomStructureDiagnostics(platform: AIPlatform): string {
+  const root = document.querySelector('main') ?? document.body;
+  if (!root) return JSON.stringify({ platform, url: window.location.pathname, empty: true });
+
+  const sampleNodes = Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'article, section, user-query, model-response, [data-testid], [data-test-id], [data-turn], [data-message-author-role], [data-message-id], .markdown, .prose, .whitespace-pre-wrap',
+    ),
+  )
+    .filter((el) => !el.closest(`[${COMPANION_UI_ATTR}], nav, aside`))
+    .slice(0, 25)
+    .map((el) => ({
+      tag: el.tagName.toLowerCase(),
+      testId: el.getAttribute('data-testid') ?? el.getAttribute('data-test-id') ?? undefined,
+      roleAttr:
+        el.getAttribute('data-message-author-role') ?? el.getAttribute('data-turn') ?? undefined,
+      hasMessageId: el.hasAttribute('data-message-id') || undefined,
+      classes:
+        typeof el.className === 'string'
+          ? el.className.trim().split(/\s+/).slice(0, 4).join(' ')
+          : undefined,
+    }));
+
+  return JSON.stringify(
+    {
+      platform,
+      path: window.location.pathname,
+      rootTag: root.tagName.toLowerCase(),
+      nodeCount: sampleNodes.length,
+      nodes: sampleNodes,
+    },
+    null,
+    2,
+  );
+}
+
 export function attachContextAndFingerprints(
   items: Omit<ExtractedMessage, 'fingerprint' | 'contextBefore' | 'contextAfter'>[],
 ): ExtractedMessage[] {
@@ -232,6 +284,9 @@ export function setComposerTextSafely(
   }
 
   // ContentEditable / ProseMirror / Lexical / Quill safe insertion (no form submission)
+  if (text.trim().length > 0) {
+    element.classList.remove('ql-blank', 'is-empty');
+  }
   const doc = element.ownerDocument;
   while (element.firstChild) {
     element.removeChild(element.firstChild);

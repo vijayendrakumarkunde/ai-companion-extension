@@ -130,6 +130,9 @@ async function handleJumpToCheckpoint(checkpointId: string): Promise<JumpToCheck
       });
     });
 
+    // Allow Chrome a brief frame to restore layout/visibility before scrolling
+    await new Promise<void>((resolve) => setTimeout(resolve, 90));
+
     try {
       const execResult = await sendToTabWithAutoInject<ExecuteJumpResult | undefined>(
         matchingTab.id,

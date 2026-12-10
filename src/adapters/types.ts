@@ -60,6 +60,11 @@ export interface CheckpointLocationTarget {
   context?: CheckpointContext;
 }
 
+export interface HighlightMessageOptions {
+  targetContent?: string;
+  behavior?: ScrollBehavior;
+}
+
 export type LocateMessageResult =
   | {
       found: true;
@@ -83,7 +88,7 @@ export interface PlatformAdapter {
   getComposer(): HTMLElement | null;
   insertIntoComposer(text: string): InsertComposerResult;
   locateCheckpoint(target: CheckpointLocationTarget): LocateMessageResult;
-  highlightMessage(element: HTMLElement): () => void;
+  highlightMessage(element: HTMLElement, options?: HighlightMessageOptions): () => void;
   getCapabilities(): PlatformCapabilities;
   observeConversation(onChange: () => void): () => void;
 }

@@ -1,6 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
+import {
+  defaultLocateCheckpoint,
+  findTextRangeInElement,
+  refineLocatedElement,
+  scrollElementIntoExactView,
+} from '@/adapters/base';
 import { chatGptAdapter } from '@/adapters/chatgpt';
 import {
   hideSelectionCheckpointPill,
@@ -513,5 +519,122 @@ describe('Phase 3 — Message Checkpoints, Fingerprinting, and ChatGPT Adapter',
     stopPickAnywhereMode();
     removeFloatingDock();
     document.getElementById('ai-companion-overlay-root')?.remove();
+  });
+
+  it('refines turn-level matches down to the exact nested paragraph or code block for Jump to Message', () => {
+    setLocationUrl('https://chatgpt.com/c/abap-jump-precision');
+    document.body.innerHTML = `
+      <main>
+        <article data-testid="conversation-turn-1" data-message-author-role="user">
+          <div class="whitespace-pre-wrap">How do I optimize the ABAP flight report?</div>
+        </article>
+        <article data-testid="conversation-turn-2" data-message-author-role="assistant">
+          <div class="markdown">
+            <p id="intro-p">You can improve database throughput in three key ways.</p>
+            <p id="target-p">For efficiency, restrict the CDS view by airline carrier CARRID and active flight status.</p>
+            <pre id="target-pre"><code>SELECT carrid, connid FROM sflight INTO TABLE @lt_flights WHERE carrid = @lv_carrid.</code></pre>
+            <p id="outro-p">Finally, avoid SELECT inside nested loops.</p>
+          </div>
+        </article>
+      </main>
+    `;
+
+    const excerpt = 'restrict the CDS view by airline carrier CARRID and active flight status';
+    const result = chatGptAdapter.locateCheckpoint({
+      checkpointId: 'cp-precise-p',
+      platform: 'chatgpt',
+      conversationUrl: 'https://chatgpt.com/c/abap-jump-precision',
+      role: 'assistant',
+      messageIndex: 1,
+      messageFingerprint: computeMessageFingerprint('assistant', excerpt),
+      content: excerpt,
+    });
+
+    expect(result.found).toBe(true);
+    if (result.found) {
+      expect(result.strategy).toBe('excerpt-containment');
+      expect(result.message.element.id).toBe('target-p');
+    }
+
+    const codeResult = chatGptAdapter.locateCheckpoint({
+      checkpointId: 'cp-precise-pre',
+      platform: 'chatgpt',
+      conversationUrl: 'https://chatgpt.com/c/abap-jump-precision',
+      role: 'assistant',
+      messageIndex: 1,
+      messageFingerprint: computeMessageFingerprint(
+        'assistant',
+        'SELECT carrid, connid FROM sflight INTO TABLE @lt_flights',
+      ),
+      content: 'SELECT carrid, connid FROM sflight INTO TABLE @lt_flights',
+    });
+
+    expect(codeResult.found).toBe(true);
+    if (codeResult.found) {
+      expect(['PRE', 'CODE']).toContain(codeResult.message.element.tagName);
+    }
+
+    // Direct findTextRangeInElement ignores code fences and locates exact text range
+    const targetP = document.getElementById('target-p') as HTMLElement;
+    const range = findTextRangeInElement(targetP, 'CDS view by airline carrier CARRID');
+    expect(range).not.toBeNull();
+    expect(range?.toString()).toContain('CDS view by airline carrier CARRID');
+
+    // Full-message target does not over-refine away from outer turn
+    const turn2 = document.querySelector('[data-testid="conversation-turn-2"]') as HTMLElement;
+    expect(refineLocatedElement(turn2, turn2.textContent ?? '')).toBe(turn2);
+  });
+
+  it('locates block-picked checkpoints outside standard message turns via DOM fallback and scrolls tall blocks to start', () => {
+    const url = 'https://chatgpt.com/c/canvas-block-1';
+    setLocationUrl(url);
+    document.body.innerHTML = `
+      <main>
+        <section id="canvas-card">
+          <h3>Deployment Verification Checklist</h3>
+          <p id="unique-picked-block">Ensure IndexedDB schema version increments atomically during upgrade.</p>
+        </section>
+      </main>
+    `;
+
+    // No standard turn messages extracted -> DOM fallback finds exact unique picked paragraph
+    const located = defaultLocateCheckpoint('chatgpt', url, [], {
+      checkpointId: 'cp-dom-fallback',
+      platform: 'chatgpt',
+      conversationUrl: url,
+      role: 'assistant',
+      messageIndex: 0,
+      messageFingerprint: computeMessageFingerprint(
+        'assistant',
+        'Ensure IndexedDB schema version increments atomically during upgrade.',
+      ),
+      content: 'Ensure IndexedDB schema version increments atomically during upgrade.',
+    });
+
+    expect(located.found).toBe(true);
+    if (located.found) {
+      expect(located.message.element.id).toBe('unique-picked-block');
+    }
+
+    // Tall element > 65% viewport scrolls to 'start' instead of centering middle of long message
+    const tallEl = document.createElement('div');
+    const tallSpy = vi.fn();
+    tallEl.scrollIntoView = tallSpy;
+    tallEl.getBoundingClientRect = () =>
+      ({
+        top: 0,
+        left: 0,
+        right: 500,
+        bottom: 1800,
+        width: 500,
+        height: 1800,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    scrollElementIntoExactView(tallEl, { behavior: 'auto' });
+    expect(tallSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ block: 'start' }),
+    );
   });
 });

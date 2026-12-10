@@ -16,6 +16,7 @@ import type {
   CheckpointLocationTarget,
   ConversationMeta,
   ExtractedMessage,
+  HighlightMessageOptions,
   InsertComposerResult,
   LocateMessageResult,
   PlatformAdapter,
@@ -291,8 +292,8 @@ export class ChatGPTAdapter implements PlatformAdapter {
     );
   }
 
-  highlightMessage(element: HTMLElement): () => void {
-    return defaultHighlightMessage(element);
+  highlightMessage(element: HTMLElement, options?: HighlightMessageOptions): () => void {
+    return defaultHighlightMessage(element, 3200, options);
   }
 
   getCapabilities(): PlatformCapabilities {

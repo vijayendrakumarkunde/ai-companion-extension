@@ -349,6 +349,15 @@ const OVERLAY_STYLES = `
   background: #e2e8f0;
   color: #0f172a;
 }
+.aic-excerpt-spot {
+  position: fixed;
+  pointer-events: none;
+  z-index: 2147483643;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.22);
+  border-bottom: 2px solid #2563eb;
+  transition: opacity 220ms ease;
+}
 `;
 
 export function clearInjectedCheckpointButtons(): void {
@@ -872,5 +881,76 @@ export function startPickAnywhereMode(handlers: PickAnywhereHandlers): () => voi
   window.addEventListener('keydown', onKeyDown, true);
 
   activePickCleanup = cleanup;
+  return cleanup;
+}
+
+let activeSpotCleanup: (() => void) | null = null;
+
+export function clearJumpSpotOverlay(): void {
+  if (activeSpotCleanup) {
+    const fn = activeSpotCleanup;
+    activeSpotCleanup = null;
+    fn();
+  }
+}
+
+export function flashExactRangeOverlay(range: Range, durationMs = 3400): () => void {
+  clearJumpSpotOverlay();
+
+  const shadow = getOrCreateOverlayShadow();
+  const container = document.createElement('div');
+  container.setAttribute('aria-hidden', 'true');
+  shadow.appendChild(container);
+
+  const renderRects = () => {
+    while (container.firstChild) {
+      container.removeChild(container.firstChild);
+    }
+    try {
+      const clientRects =
+        typeof range.getClientRects === 'function' ? Array.from(range.getClientRects()) : [];
+      const fallbackRect = range.getBoundingClientRect();
+      const rects = clientRects.length > 0 ? clientRects : [fallbackRect];
+
+      for (const rect of rects) {
+        if (rect.width <= 1 || rect.height <= 1) continue;
+        if (rect.bottom < 0 || rect.top > (window.innerHeight || 1200)) continue;
+        const spot = document.createElement('div');
+        spot.className = 'aic-excerpt-spot';
+        spot.style.left = `${Math.round(rect.left)}px`;
+        spot.style.top = `${Math.round(rect.top)}px`;
+        spot.style.width = `${Math.round(rect.width)}px`;
+        spot.style.height = `${Math.round(rect.height)}px`;
+        container.appendChild(spot);
+      }
+    } catch {
+      // Range may detach if host page mutates
+    }
+  };
+
+  renderRects();
+
+  const onViewportMove = () => renderRects();
+  document.addEventListener('scroll', onViewportMove, { capture: true, passive: true });
+  window.addEventListener('resize', onViewportMove, { passive: true });
+
+  const timer = setTimeout(() => {
+    cleanup();
+  }, durationMs);
+
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    clearTimeout(timer);
+    document.removeEventListener('scroll', onViewportMove, true);
+    window.removeEventListener('resize', onViewportMove);
+    container.remove();
+    if (activeSpotCleanup === cleanup) {
+      activeSpotCleanup = null;
+    }
+  };
+
+  activeSpotCleanup = cleanup;
   return cleanup;
 }

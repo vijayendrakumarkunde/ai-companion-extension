@@ -2,6 +2,8 @@ import {
   COMPANION_UI_ATTR,
   collectDomStructureDiagnostics,
   extractCleanElementText,
+  findTextRangeInElement,
+  scrollElementIntoExactView,
 } from '@/adapters/base';
 import { getAdapterForUrl } from '@/adapters/registry';
 import type { ExtractedMessage, PlatformAdapter, SerializedPageMessage } from '@/adapters/types';
@@ -20,6 +22,8 @@ import type {
 import type { PendingJumpState } from '@/types/models';
 import {
   clearInjectedCheckpointButtons,
+  clearJumpSpotOverlay,
+  flashExactRangeOverlay,
   hideSelectionCheckpointPill,
   isPickAnywhereActive,
   mountFloatingDock,
@@ -32,8 +36,29 @@ import {
   stopPickAnywhereMode,
 } from './shadowUi';
 
-const JUMP_HYDRATION_TIMEOUT_MS = 8500;
-const JUMP_POLL_INTERVAL_MS = 350;
+const JUMP_HYDRATION_TIMEOUT_MS = 10_000;
+const JUMP_POLL_INTERVAL_MS = 300;
+const JUMP_STABILIZE_DELAYS_MS = [240, 620, 1250];
+const NAV_SCROLL_KEYS = new Set([
+  'ArrowUp',
+  'ArrowDown',
+  'PageUp',
+  'PageDown',
+  'Home',
+  'End',
+  ' ',
+]);
+
+let activeStabilizeCleanup: (() => void) | null = null;
+
+function stopActiveJumpStabilization(): void {
+  if (activeStabilizeCleanup) {
+    const fn = activeStabilizeCleanup;
+    activeStabilizeCleanup = null;
+    fn();
+  }
+  clearJumpSpotOverlay();
+}
 
 function serializeMessages(messages: ExtractedMessage[]): SerializedPageMessage[] {
   return messages.map((m) => ({
@@ -91,6 +116,137 @@ function resolveNodeContext(adapter: PlatformAdapter, node: Node | null): Resolv
   };
 }
 
+function applyJumpHighlightAndScroll(
+  adapter: PlatformAdapter,
+  element: HTMLElement,
+  jump: PendingJumpState,
+  autoHighlight: boolean,
+): () => void {
+  const matchRange = findTextRangeInElement(element, jump.fullContent);
+  const rangeRect = matchRange ? matchRange.getBoundingClientRect() : null;
+
+  if (autoHighlight) {
+    const stopHighlight = adapter.highlightMessage(element, {
+      targetContent: jump.fullContent,
+      behavior: 'auto',
+    });
+    const stopSpot = matchRange ? flashExactRangeOverlay(matchRange) : () => {};
+    return () => {
+      stopHighlight();
+      stopSpot();
+    };
+  }
+
+  scrollElementIntoExactView(element, {
+    behavior: 'auto',
+    targetRect:
+      rangeRect && (rangeRect.height > 0 || rangeRect.width > 0) ? rangeRect : null,
+  });
+  return () => {};
+}
+
+function stabilizeJumpScroll(
+  adapter: PlatformAdapter,
+  jump: PendingJumpState,
+  initialEl: HTMLElement,
+  autoHighlight: boolean,
+  initialCleanup: () => void,
+): void {
+  stopActiveJumpStabilization();
+
+  let currentEl = initialEl;
+  let currentCleanup = initialCleanup;
+  let stopped = false;
+  let userScrolled = false;
+  const timers: Array<ReturnType<typeof setTimeout>> = [];
+
+  const markUserMoved = () => {
+    userScrolled = true;
+    teardown();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (NAV_SCROLL_KEYS.has(event.key)) {
+      markUserMoved();
+    }
+  };
+
+  const teardown = () => {
+    if (stopped) return;
+    stopped = true;
+    for (const id of timers) clearTimeout(id);
+    window.removeEventListener('wheel', markUserMoved, true);
+    window.removeEventListener('touchstart', markUserMoved, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    if (activeStabilizeCleanup === teardown) {
+      activeStabilizeCleanup = null;
+    }
+  };
+
+  window.addEventListener('wheel', markUserMoved, { capture: true, passive: true });
+  window.addEventListener('touchstart', markUserMoved, { capture: true, passive: true });
+  window.addEventListener('keydown', onKeyDown, true);
+
+  for (const delay of JUMP_STABILIZE_DELAYS_MS) {
+    timers.push(
+      setTimeout(() => {
+        if (stopped || userScrolled) return;
+        if (typeof chrome !== 'undefined' && !chrome.runtime?.id) {
+          teardown();
+          return;
+        }
+        if (!adapter.isSameConversation(window.location.href, jump.conversationUrl)) {
+          teardown();
+          return;
+        }
+
+        const res = adapter.locateCheckpoint({
+          checkpointId: jump.checkpointId,
+          platform: jump.platform,
+          conversationUrl: jump.conversationUrl,
+          role: jump.role,
+          messageIndex: jump.messageIndex,
+          messageFingerprint: jump.messageFingerprint,
+          content: jump.fullContent,
+          context: jump.context,
+        });
+        if (!res.found) return;
+
+        const liveEl = res.message.element;
+        const liveRange = findTextRangeInElement(liveEl, jump.fullContent);
+        const liveRangeRect = liveRange ? liveRange.getBoundingClientRect() : null;
+        const targetRect =
+          liveRangeRect && (liveRangeRect.height > 0 || liveRangeRect.width > 0)
+            ? liveRangeRect
+            : liveEl.getBoundingClientRect();
+
+        const vh = window.innerHeight || 800;
+        const hasVisibleSize = targetRect.height > 0 || targetRect.width > 0;
+        const driftedOffScreen =
+          hasVisibleSize &&
+          (targetRect.top < 20 || targetRect.top > vh * 0.78 || targetRect.bottom < 32);
+
+        if (liveEl !== currentEl) {
+          currentCleanup();
+          currentEl = liveEl;
+          currentCleanup = applyJumpHighlightAndScroll(adapter, liveEl, jump, autoHighlight);
+        } else if (driftedOffScreen) {
+          scrollElementIntoExactView(liveEl, {
+            behavior: 'auto',
+            targetRect:
+              liveRangeRect && (liveRangeRect.height > 0 || liveRangeRect.width > 0)
+                ? liveRangeRect
+                : null,
+          });
+        }
+      }, delay),
+    );
+  }
+
+  timers.push(setTimeout(teardown, 1450));
+  activeStabilizeCleanup = teardown;
+}
+
 async function executeJumpWithRetry(
   adapter: PlatformAdapter,
   jump: PendingJumpState,
@@ -141,11 +297,13 @@ async function executeJumpWithRetry(
   }
 
   if (lastResult.found) {
-    if (autoHighlight) {
-      adapter.highlightMessage(lastResult.message.element);
-    } else if (typeof lastResult.message.element.scrollIntoView === 'function') {
-      lastResult.message.element.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    }
+    const cleanup = applyJumpHighlightAndScroll(
+      adapter,
+      lastResult.message.element,
+      jump,
+      autoHighlight,
+    );
+    stabilizeJumpScroll(adapter, jump, lastResult.message.element, autoHighlight, cleanup);
     showContentToast('Checkpoint located in conversation.', 'success');
     return { ok: true, located: true };
   }
@@ -181,6 +339,8 @@ function bootstrapContentScript(): void {
   let urlWatcher: ReturnType<typeof setInterval> | null = null;
   let selectionTimer: ReturnType<typeof setTimeout> | null = null;
   let teardownSelectionListeners = () => {};
+  let pendingJumpRunning = false;
+  let handledJumpAt: number | null = null;
 
   const cleanupLifecycle = () => {
     if (urlWatcher) {
@@ -193,6 +353,7 @@ function bootstrapContentScript(): void {
     }
     stopObserving();
     teardownSelectionListeners();
+    stopActiveJumpStabilization();
     stopPickAnywhereMode();
     hideSelectionCheckpointPill();
     removeFloatingDock();
@@ -368,18 +529,8 @@ function bootstrapContentScript(): void {
     }
   };
 
-  const refreshAll = async () => {
-    if (!isContextAlive()) {
-      cleanupLifecycle();
-      return;
-    }
-    await loadSettingsAndBookmarks();
-    syncPageControls();
-  };
-
-  // Initial load + check for any pending Jump-to-Message opened in a new tab
-  void refreshAll().then(async () => {
-    if (!isContextAlive()) return;
+  const checkAndRunPendingJump = async () => {
+    if (!isContextAlive() || pendingJumpRunning) return;
     const adapter = getCurrentAdapter();
     if (!adapter) return;
 
@@ -388,14 +539,39 @@ function bootstrapContentScript(): void {
         type: 'GET_PENDING_JUMP',
       })) as PendingJumpResponse | undefined;
 
-      if (pendingRes?.ok && pendingRes.jump && pendingRes.jump.platform === adapter.platform) {
-        await chrome.runtime.sendMessage({ type: 'CLEAR_PENDING_JUMP' });
-        await executeJumpWithRetry(adapter, pendingRes.jump, autoHighlightOnJump);
+      const jump = pendingRes?.ok ? pendingRes.jump : null;
+      if (
+        jump &&
+        jump.platform === adapter.platform &&
+        jump.requestedAt !== handledJumpAt &&
+        adapter.isSameConversation(window.location.href, jump.conversationUrl)
+      ) {
+        handledJumpAt = jump.requestedAt;
+        pendingJumpRunning = true;
+        try {
+          await chrome.runtime.sendMessage({ type: 'CLEAR_PENDING_JUMP' });
+          await executeJumpWithRetry(adapter, jump, autoHighlightOnJump);
+        } finally {
+          pendingJumpRunning = false;
+        }
       }
     } catch {
-      // Ignore transient startup messaging errors
+      pendingJumpRunning = false;
     }
-  });
+  };
+
+  const refreshAll = async () => {
+    if (!isContextAlive()) {
+      cleanupLifecycle();
+      return;
+    }
+    await loadSettingsAndBookmarks();
+    syncPageControls();
+    await checkAndRunPendingJump();
+  };
+
+  // Initial load + check for any pending Jump-to-Message opened in a new tab
+  void refreshAll();
 
   // Observe host SPA DOM changes and URL switches cleanly
   const initialAdapter = getCurrentAdapter();
@@ -583,7 +759,13 @@ function bootstrapContentScript(): void {
           });
           return false;
         }
-        void executeJumpWithRetry(adapter, message.jump, autoHighlightOnJump).then(sendResponse);
+        handledJumpAt = message.jump.requestedAt;
+        pendingJumpRunning = true;
+        void executeJumpWithRetry(adapter, message.jump, autoHighlightOnJump)
+          .finally(() => {
+            pendingJumpRunning = false;
+          })
+          .then(sendResponse);
         return true;
       }
 

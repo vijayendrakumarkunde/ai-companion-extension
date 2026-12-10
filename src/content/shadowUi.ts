@@ -1,4 +1,4 @@
-import { COMPANION_UI_ATTR } from '@/adapters/base';
+import { COMPANION_UI_ATTR, extractCleanElementText } from '@/adapters/base';
 import type { ExtractedMessage } from '@/adapters/types';
 import { copyTextToClipboard } from '@/core/utils/clipboard';
 import type { PendingJumpState } from '@/types/models';
@@ -22,6 +22,41 @@ function createBookmarkSvg(filled: boolean): SVGSVGElement {
   const path = document.createElementNS(SVG_NS, 'path');
   path.setAttribute('d', 'm19 21-7-4-7 4V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v16z');
   svg.appendChild(path);
+  return svg;
+}
+
+function createCrosshairSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const circle = document.createElementNS(SVG_NS, 'circle');
+  circle.setAttribute('cx', '12');
+  circle.setAttribute('cy', '12');
+  circle.setAttribute('r', '9');
+  svg.appendChild(circle);
+
+  const lines: Array<[string, string, string, string]> = [
+    ['12', '2', '12', '6'],
+    ['12', '18', '12', '22'],
+    ['2', '12', '6', '12'],
+    ['18', '12', '22', '12'],
+  ];
+  for (const [x1, y1, x2, y2] of lines) {
+    const line = document.createElementNS(SVG_NS, 'line');
+    line.setAttribute('x1', x1);
+    line.setAttribute('y1', y1);
+    line.setAttribute('x2', x2);
+    line.setAttribute('y2', y2);
+    svg.appendChild(line);
+  }
   return svg;
 }
 
@@ -197,6 +232,122 @@ const OVERLAY_STYLES = `
   border: 1px solid #2563eb;
   background: #2563eb;
   color: #ffffff;
+}
+.aic-selection-pill {
+  position: fixed;
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 9999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.16);
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+.aic-selection-pill:hover {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+.aic-selection-pill svg {
+  color: #2563eb;
+}
+.aic-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483645;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 9999px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.14);
+}
+.aic-dock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 10px;
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+.aic-dock-btn:hover {
+  background: #f1f5f9;
+}
+.aic-dock-btn[data-active="true"] {
+  background: #2563eb;
+  color: #ffffff;
+}
+.aic-dock-btn[data-active="true"]:hover {
+  background: #1d4ed8;
+}
+.aic-dock-sep {
+  width: 1px;
+  height: 16px;
+  background: #e2e8f0;
+}
+.aic-pick-highlight {
+  position: fixed;
+  pointer-events: none;
+  z-index: 2147483644;
+  border: 2px solid #2563eb;
+  background: rgba(37, 99, 235, 0.08);
+  border-radius: 8px;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.75);
+  transition: top 60ms ease, left 60ms ease, width 60ms ease, height 60ms ease;
+}
+.aic-pick-banner {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2147483647;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  border: 1px solid #93c5fd;
+  background: #ffffff;
+  color: #0f172a;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.16);
+}
+.aic-pick-banner strong {
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.aic-pick-cancel {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 9999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aic-pick-cancel:hover {
+  background: #e2e8f0;
+  color: #0f172a;
 }
 `;
 
@@ -409,4 +560,317 @@ export function showJumpFallbackCard(
   card.appendChild(head);
   card.appendChild(body);
   shadow.appendChild(card);
+}
+
+export function hideSelectionCheckpointPill(): void {
+  const shadow = document.getElementById(OVERLAY_HOST_ID)?.shadowRoot;
+  shadow?.querySelector('.aic-selection-pill')?.remove();
+}
+
+export function showSelectionCheckpointPill(
+  rect: DOMRect,
+  onClick: () => void | Promise<void>,
+): void {
+  const shadow = getOrCreateOverlayShadow();
+  shadow.querySelector('.aic-selection-pill')?.remove();
+
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'aic-selection-pill';
+  btn.setAttribute('aria-label', 'Save highlighted text as Checkpoint');
+
+  const top =
+    rect.top > 48
+      ? Math.max(8, rect.top - 38)
+      : Math.min(Math.max(8, window.innerHeight - 42), rect.bottom + 8);
+  const left = Math.max(
+    8,
+    Math.min(Math.max(8, window.innerWidth - 158), rect.left),
+  );
+  btn.style.top = `${Math.round(top)}px`;
+  btn.style.left = `${Math.round(left)}px`;
+
+  btn.appendChild(createBookmarkSvg(true));
+  const label = document.createElement('span');
+  label.textContent = 'Save Checkpoint';
+  btn.appendChild(label);
+
+  // Preserve host page text selection across click.
+  btn.addEventListener('mousedown', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+  });
+
+  btn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    btn.disabled = true;
+    void Promise.resolve(onClick()).finally(() => {
+      btn.remove();
+    });
+  });
+
+  shadow.appendChild(btn);
+}
+
+export interface FloatingDockOptions {
+  pickActive: boolean;
+  onTogglePick: () => void;
+  onOpenDashboard: () => void;
+}
+
+export function removeFloatingDock(): void {
+  const shadow = document.getElementById(OVERLAY_HOST_ID)?.shadowRoot;
+  shadow?.querySelector('.aic-dock')?.remove();
+}
+
+export function mountFloatingDock(options: FloatingDockOptions): void {
+  const shadow = getOrCreateOverlayShadow();
+  let dock = shadow.querySelector('.aic-dock') as HTMLDivElement | null;
+  if (!dock) {
+    dock = document.createElement('div');
+    dock.className = 'aic-dock';
+    shadow.appendChild(dock);
+  }
+
+  while (dock.firstChild) {
+    dock.removeChild(dock.firstChild);
+  }
+
+  const pickBtn = document.createElement('button');
+  pickBtn.type = 'button';
+  pickBtn.className = 'aic-dock-btn';
+  pickBtn.setAttribute('data-active', options.pickActive ? 'true' : 'false');
+  pickBtn.title = options.pickActive
+    ? 'Click any message or block in chat to bookmark it (Esc to cancel)'
+    : 'Pick any element or message anywhere in chat to save as a Checkpoint';
+  pickBtn.appendChild(createCrosshairSvg());
+  const pickLabel = document.createElement('span');
+  pickLabel.textContent = options.pickActive ? 'Picking... (Esc)' : 'Pick Checkpoint';
+  pickBtn.appendChild(pickLabel);
+  pickBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onTogglePick();
+  });
+
+  const sep = document.createElement('span');
+  sep.className = 'aic-dock-sep';
+  sep.setAttribute('aria-hidden', 'true');
+
+  const dashBtn = document.createElement('button');
+  dashBtn.type = 'button';
+  dashBtn.className = 'aic-dock-btn';
+  dashBtn.title = 'Open AI Companion Dashboard';
+  dashBtn.appendChild(createBookmarkSvg(false));
+  const dashLabel = document.createElement('span');
+  dashLabel.textContent = 'Dashboard';
+  dashBtn.appendChild(dashLabel);
+  dashBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    options.onOpenDashboard();
+  });
+
+  dock.appendChild(pickBtn);
+  dock.appendChild(sep);
+  dock.appendChild(dashBtn);
+}
+
+const INLINE_PICK_TAGS = new Set([
+  'SPAN',
+  'STRONG',
+  'EM',
+  'B',
+  'I',
+  'U',
+  'S',
+  'SMALL',
+  'MARK',
+  'SUB',
+  'SUP',
+  'A',
+  'SVG',
+  'PATH',
+  'CODE',
+  'KBD',
+  'SAMP',
+]);
+
+export function resolvePickCandidate(rawTarget: EventTarget | null): HTMLElement | null {
+  if (!(rawTarget instanceof Element)) return null;
+  if (rawTarget.closest(`[${COMPANION_UI_ATTR}]`)) return null;
+  if (
+    rawTarget.closest(
+      'nav, aside, form, input, textarea, select, [contenteditable="true"], [role="textbox"]',
+    )
+  ) {
+    return null;
+  }
+
+  let current: HTMLElement | null = rawTarget as HTMLElement;
+  while (
+    current &&
+    current.parentElement &&
+    INLINE_PICK_TAGS.has(current.tagName) &&
+    current.parentElement !== document.body &&
+    current.parentElement !== document.documentElement
+  ) {
+    current = current.parentElement;
+  }
+
+  while (
+    current &&
+    current !== document.body &&
+    current !== document.documentElement &&
+    current.tagName !== 'MAIN'
+  ) {
+    const text = extractCleanElementText(current);
+    const wrappedTurns = current.querySelectorAll(
+      'article, [data-message-author-role], [data-message-id]',
+    ).length;
+    if (text.length >= 4 && text.length <= 24000 && wrappedTurns <= 3) {
+      return current;
+    }
+    if (wrappedTurns > 3 || text.length > 24000) {
+      return null;
+    }
+    current = current.parentElement;
+  }
+
+  return null;
+}
+
+let activePickCleanup: (() => void) | null = null;
+
+export function isPickAnywhereActive(): boolean {
+  return activePickCleanup !== null;
+}
+
+export function stopPickAnywhereMode(): void {
+  if (activePickCleanup) {
+    const fn = activePickCleanup;
+    activePickCleanup = null;
+    fn();
+  }
+}
+
+export interface PickAnywhereHandlers {
+  onPick: (element: HTMLElement) => void | Promise<void>;
+  onCancel?: () => void;
+}
+
+export function startPickAnywhereMode(handlers: PickAnywhereHandlers): () => void {
+  stopPickAnywhereMode();
+
+  const shadow = getOrCreateOverlayShadow();
+  const highlight = document.createElement('div');
+  highlight.className = 'aic-pick-highlight';
+  highlight.style.display = 'none';
+  shadow.appendChild(highlight);
+
+  const banner = document.createElement('div');
+  banner.className = 'aic-pick-banner';
+  banner.setAttribute('role', 'status');
+
+  const lead = document.createElement('strong');
+  lead.textContent = 'Pick Mode:';
+  const copy = document.createElement('span');
+  copy.textContent = 'Click any message, paragraph, or block in chat to checkpoint';
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'aic-pick-cancel';
+  cancelBtn.textContent = 'Cancel (Esc)';
+
+  banner.appendChild(lead);
+  banner.appendChild(copy);
+  banner.appendChild(cancelBtn);
+  shadow.appendChild(banner);
+
+  let cleaned = false;
+  const previousCursor = document.body?.style.cursor ?? '';
+  if (document.body) {
+    document.body.style.cursor = 'crosshair';
+  }
+
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.removeEventListener('mousemove', onMouseMove, true);
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('contextmenu', onContextMenu, true);
+    window.removeEventListener('keydown', onKeyDown, true);
+    highlight.remove();
+    banner.remove();
+    if (document.body) {
+      document.body.style.cursor = previousCursor;
+    }
+    if (activePickCleanup === cleanup) {
+      activePickCleanup = null;
+    }
+  };
+
+  const cancel = () => {
+    cleanup();
+    handlers.onCancel?.();
+  };
+
+  const onMouseMove = (event: MouseEvent) => {
+    const candidate = resolvePickCandidate(event.target);
+    if (!candidate) {
+      highlight.style.display = 'none';
+      return;
+    }
+    const rect = candidate.getBoundingClientRect();
+    highlight.style.display = 'block';
+    highlight.style.left = `${Math.round(rect.left)}px`;
+    highlight.style.top = `${Math.round(rect.top)}px`;
+    highlight.style.width = `${Math.round(Math.max(16, rect.width))}px`;
+    highlight.style.height = `${Math.round(Math.max(16, rect.height))}px`;
+  };
+
+  const onClick = (event: MouseEvent) => {
+    if (event.target instanceof Element && event.target.closest(`[${COMPANION_UI_ATTR}]`)) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation();
+
+    const candidate = resolvePickCandidate(event.target);
+    cleanup();
+    if (candidate) {
+      void handlers.onPick(candidate);
+    } else {
+      handlers.onCancel?.();
+    }
+  };
+
+  const onContextMenu = (event: MouseEvent) => {
+    event.preventDefault();
+    cancel();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      cancel();
+    }
+  };
+
+  cancelBtn.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    cancel();
+  });
+
+  document.addEventListener('mousemove', onMouseMove, true);
+  document.addEventListener('click', onClick, true);
+  document.addEventListener('contextmenu', onContextMenu, true);
+  window.addEventListener('keydown', onKeyDown, true);
+
+  activePickCleanup = cleanup;
+  return cleanup;
 }

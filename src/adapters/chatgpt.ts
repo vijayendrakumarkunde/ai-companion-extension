@@ -241,13 +241,15 @@ export class ChatGPTAdapter implements PlatformAdapter {
     const structuralNodes = filterTopLevelElements(
       Array.from(
         mainEl.querySelectorAll<HTMLElement>(
-          '.markdown, [class*="user-message-bubble"], .whitespace-pre-wrap',
+          '.markdown, [class*="markdown"], [data-message-id], [class*="user-message-bubble"], .whitespace-pre-wrap',
         ),
       ).filter((el) => !isExcludedChatGptNode(el)),
     );
 
     for (const node of structuralNodes) {
-      const isAssistant = node.matches('.markdown') || Boolean(node.closest('.markdown'));
+      const isAssistant =
+        node.matches('.markdown, [class*="markdown"]') ||
+        Boolean(node.closest('.markdown, [class*="markdown"]'));
       const role: MessageRole = isAssistant ? 'assistant' : 'user';
       const content = extractCleanElementText(node, CHATGPT_IGNORE_IN_TEXT);
       if (!content) continue;

@@ -43,7 +43,8 @@ export type ExtensionMessage =
   | { type: 'INSERT_INTO_COMPOSER'; text: string }
   | { type: 'LIST_SUPPORTED_TABS' }
   | { type: 'READ_TAB_CONVERSATION'; tabId: number }
-  | { type: 'INSERT_INTO_TAB'; tabId: number; text: string; focusTab?: boolean };
+  | { type: 'INSERT_INTO_TAB'; tabId: number; text: string; focusTab?: boolean }
+  | { type: 'START_PICK_MODE'; tabId?: number };
 
 export interface ActiveTabContextResponse {
   ok: true;

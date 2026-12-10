@@ -2,7 +2,16 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { chatGptAdapter } from '@/adapters/chatgpt';
-import { reconcileCheckpointButtons, showJumpFallbackCard } from '@/content/shadowUi';
+import {
+  hideSelectionCheckpointPill,
+  mountFloatingDock,
+  reconcileCheckpointButtons,
+  removeFloatingDock,
+  showJumpFallbackCard,
+  showSelectionCheckpointPill,
+  startPickAnywhereMode,
+  stopPickAnywhereMode,
+} from '@/content/shadowUi';
 import {
   computeMessageFingerprint,
   locateBestMatchingMessage,
@@ -327,5 +336,182 @@ describe('Phase 3 — Message Checkpoints, Fingerprinting, and ChatGPT Adapter',
     await waitFor(async () => {
       expect(await repo.countCheckpoints()).toBe(0);
     });
+  });
+
+  it('locates saved selection excerpts via unique substring containment and rejects ambiguous matches', () => {
+    const candidates = [
+      {
+        index: 0,
+        role: 'user' as const,
+        content: 'How should we filter the ABAP CDS view for active bookings?',
+      },
+      {
+        index: 1,
+        role: 'assistant' as const,
+        content:
+          'To optimize your CDS view, add a WHERE status = "A" clause inside the projection.',
+      },
+    ];
+
+    // Unique excerpt selected inside a longer AI response
+    const excerptMatch = locateBestMatchingMessage(candidates, {
+      role: 'assistant',
+      messageIndex: 1,
+      messageFingerprint: computeMessageFingerprint(
+        'assistant',
+        'add a WHERE status = "A" clause',
+      ),
+      content: 'add a WHERE status = "A" clause',
+    });
+
+    expect(excerptMatch.found).toBe(true);
+    if (excerptMatch.found) {
+      expect(excerptMatch.strategy).toBe('excerpt-containment');
+      expect(excerptMatch.index).toBe(1);
+    }
+
+    // Ambiguous excerpt present in two identical messages equidistant from saved index without context cues must be refused
+    const duplicateCandidates = [
+      {
+        index: 0,
+        role: 'assistant' as const,
+        content: 'Always verify WHERE status = "A" before activation.',
+      },
+      {
+        index: 2,
+        role: 'assistant' as const,
+        content: 'Always verify WHERE status = "A" before activation.',
+      },
+    ];
+
+    const ambiguous = locateBestMatchingMessage(duplicateCandidates, {
+      role: 'assistant',
+      messageIndex: 1,
+      messageFingerprint: computeMessageFingerprint('assistant', 'verify WHERE status = "A"'),
+      content: 'verify WHERE status = "A"',
+    });
+
+    expect(ambiguous.found).toBe(false);
+    if (!ambiguous.found) {
+      expect(ambiguous.reason).toBe('AMBIGUOUS_MATCH');
+    }
+  });
+
+  it('detects ChatGPT markdown blocks in Tier 4 fallback even without article turn wrappers', () => {
+    document.body.innerHTML = `
+      <main>
+        <div class="user-message-bubble">Explain ABAP flight summary</div>
+        <div class="prose markdown-body"><p>For efficiency, you can restrict the CDS view by airline ID.</p></div>
+      </main>
+    `;
+
+    const messages = chatGptAdapter.getMessages();
+    expect(messages).toHaveLength(2);
+    expect(messages[0]?.role).toBe('user');
+    expect(messages[0]?.content).toContain('Explain ABAP flight summary');
+    expect(messages[1]?.role).toBe('assistant');
+    expect(messages[1]?.content).toContain('restrict the CDS view by airline ID');
+  });
+
+  it('renders selection pill, floating dock, and interactive click-anywhere picker cleanly', () => {
+    document.body.innerHTML = `
+      <div id="chat-container">
+        <div class="response-card">
+          <p id="target-p">Important deployment checklist step for Cloud Run.</p>
+        </div>
+        <textarea id="composer">Should not be picked</textarea>
+      </div>
+    `;
+
+    let selectionSaved = false;
+    showSelectionCheckpointPill(
+      {
+        top: 120,
+        left: 80,
+        right: 260,
+        bottom: 140,
+        width: 180,
+        height: 20,
+        x: 80,
+        y: 120,
+        toJSON: () => ({}),
+      } as DOMRect,
+      () => {
+        selectionSaved = true;
+      },
+    );
+
+    const shadow = document.getElementById('ai-companion-overlay-root')?.shadowRoot;
+    expect(shadow).not.toBeNull();
+    const selBtn = shadow?.querySelector('.aic-selection-pill') as HTMLButtonElement | null;
+    expect(selBtn).not.toBeNull();
+    expect(selBtn?.textContent).toContain('Save Checkpoint');
+    selBtn?.click();
+    expect(selectionSaved).toBe(true);
+    hideSelectionCheckpointPill();
+
+    let dockPickClicked = false;
+    mountFloatingDock({
+      pickActive: false,
+      onTogglePick: () => {
+        dockPickClicked = true;
+      },
+      onOpenDashboard: () => {},
+    });
+    const dockBtn = shadow?.querySelector('.aic-dock-btn') as HTMLButtonElement | null;
+    expect(dockBtn?.textContent).toContain('Pick Checkpoint');
+    dockBtn?.click();
+    expect(dockPickClicked).toBe(true);
+
+    let pickedEl: HTMLElement | null = null;
+    let canceled = false;
+    startPickAnywhereMode({
+      onPick: (el) => {
+        pickedEl = el;
+      },
+      onCancel: () => {
+        canceled = true;
+      },
+    });
+
+    expect(shadow?.querySelector('.aic-pick-banner')).not.toBeNull();
+
+    // Clicking inside textarea should cancel rather than checkpoint the composer
+    const composer = document.getElementById('composer') as HTMLTextAreaElement;
+    fireEvent.click(composer);
+    expect(pickedEl).toBeNull();
+    expect(canceled).toBe(true);
+
+    // Re-enter pick mode and click a real paragraph block
+    pickedEl = null;
+    canceled = false;
+    startPickAnywhereMode({
+      onPick: (el) => {
+        pickedEl = el;
+      },
+      onCancel: () => {
+        canceled = true;
+      },
+    });
+
+    const targetParagraph = document.getElementById('target-p') as HTMLParagraphElement;
+    fireEvent.click(targetParagraph);
+    expect(pickedEl).toBe(targetParagraph);
+    expect(shadow?.querySelector('.aic-pick-banner')).toBeNull();
+
+    // Escape cancels pick mode cleanly
+    startPickAnywhereMode({
+      onPick: () => {},
+      onCancel: () => {
+        canceled = true;
+      },
+    });
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(canceled).toBe(true);
+    expect(shadow?.querySelector('.aic-pick-banner')).toBeNull();
+
+    stopPickAnywhereMode();
+    removeFloatingDock();
+    document.getElementById('ai-companion-overlay-root')?.remove();
   });
 });

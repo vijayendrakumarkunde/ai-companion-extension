@@ -383,6 +383,36 @@ chrome.runtime.onMessage.addListener(
       return true;
     }
 
+    if (message.type === 'START_PICK_MODE') {
+      const targetPromise =
+        message.tabId !== undefined
+          ? Promise.resolve(message.tabId)
+          : new Promise<number | null>((resolve) => {
+              chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+                resolve(tabs[0]?.id ?? null);
+              });
+            });
+
+      targetPromise
+        .then(async (tabId) => {
+          if (tabId === null) {
+            sendResponse({ ok: false, error: 'No active tab found.' });
+            return;
+          }
+          const res = await sendToTabWithAutoInject<GenericAckResponse>(tabId, {
+            type: 'START_PICK_MODE',
+          });
+          sendResponse(res ?? { ok: true });
+        })
+        .catch(() =>
+          sendResponse({
+            ok: false,
+            error: 'Unable to activate Pick Mode on this tab. Refresh the page and try again.',
+          }),
+        );
+      return true;
+    }
+
     if (message.type === 'INSERT_INTO_TAB') {
       sendToTabWithAutoInject<InsertIntoTabResponse | undefined>(message.tabId, {
         type: 'INSERT_INTO_COMPOSER',

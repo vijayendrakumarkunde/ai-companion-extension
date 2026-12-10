@@ -9,6 +9,7 @@ import {
   Pin,
   Navigation,
   Check,
+  Crosshair,
 } from 'lucide-react';
 import type { SerializedPageMessage } from '@/adapters/types';
 import { BrandMark } from '@/components/layout/BrandMark';
@@ -284,6 +285,38 @@ export function PopupApp() {
     }
   };
 
+  const handleStartPickMode = async () => {
+    setPopupNotice(null);
+    if (!tabStatus.inExtension || tabStatus.tabId === null || !tabStatus.platform) {
+      setPopupNotice({
+        tone: 'info',
+        text: 'Open a supported AI chat tab (ChatGPT, Gemini, Claude, or Perplexity) to pick anywhere in chat.',
+      });
+      return;
+    }
+
+    try {
+      const res = (await chrome.runtime.sendMessage({
+        type: 'START_PICK_MODE',
+        tabId: tabStatus.tabId,
+      })) as { ok?: boolean; error?: string } | undefined;
+
+      if (!res?.ok) {
+        setPopupNotice({
+          tone: 'error',
+          text: res?.error ?? 'Could not start Pick Mode. Refresh the AI tab and try again.',
+        });
+        return;
+      }
+      window.close();
+    } catch {
+      setPopupNotice({
+        tone: 'error',
+        text: 'Could not reach the active tab. Refresh the AI conversation page and try again.',
+      });
+    }
+  };
+
   return (
     <div className="w-[380px] bg-surface text-ink-primary flex flex-col">
       {/* Header */}
@@ -329,16 +362,25 @@ export function PopupApp() {
             message={popupNotice.text}
             action={
               pageDiagnostics ? (
-                <Button
-                  variant="secondary"
-                  size="xs"
-                  onClick={async () => {
-                    const res = await copyTextToClipboard(pageDiagnostics);
-                    if (res.ok) setCopiedDiagnostics(true);
-                  }}
-                >
-                  {copiedDiagnostics ? 'Copied' : 'Copy Diagnostics'}
-                </Button>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant="primary"
+                    size="xs"
+                    onClick={() => void handleStartPickMode()}
+                  >
+                    Pick Anywhere
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={async () => {
+                      const res = await copyTextToClipboard(pageDiagnostics);
+                      if (res.ok) setCopiedDiagnostics(true);
+                    }}
+                  >
+                    {copiedDiagnostics ? 'Copied' : 'Copy Diagnostics'}
+                  </Button>
+                </div>
               ) : undefined
             }
           />
@@ -364,6 +406,18 @@ export function PopupApp() {
               {tabStatus.platform ? 'Capture' : 'Open'}
             </span>
           </Button>
+          {tabStatus.platform ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              className="justify-between w-full h-9"
+              icon={<Crosshair className="h-4 w-4 text-accent" />}
+              onClick={() => void handleStartPickMode()}
+            >
+              <span className="flex-1 text-left">Pick Anywhere in Chat</span>
+              <span className="text-[11px] text-accent font-medium">Click block</span>
+            </Button>
+          ) : null}
           <Button
             variant="secondary"
             size="sm"

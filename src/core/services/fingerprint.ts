@@ -17,7 +17,7 @@ export interface FingerprintTarget {
   context?: CheckpointContext;
 }
 
-export type MatchStrategy = 'exact-fingerprint' | 'high-similarity';
+export type MatchStrategy = 'exact-fingerprint' | 'high-similarity' | 'excerpt-containment';
 
 export type LocateCandidateResult =
   | {
@@ -254,6 +254,46 @@ export function locateBestMatchingMessage(
           index: top.msg.index,
           strategy: 'high-similarity',
           confidence: top.similarity,
+        };
+      }
+      return { found: false, reason: 'AMBIGUOUS_MATCH' };
+    }
+  }
+
+  // Pass 3: Unique excerpt containment (supports text-selection & click-anywhere checkpoints)
+  if (normalizedTarget.length >= 12) {
+    const targetLower = normalizedTarget.toLowerCase();
+    const roleContainment = roleMatches.filter((msg) =>
+      normalizeMessageText(msg.content).toLowerCase().includes(targetLower),
+    );
+    const containmentPool =
+      roleContainment.length > 0
+        ? roleContainment
+        : messages.filter((msg) =>
+            normalizeMessageText(msg.content).toLowerCase().includes(targetLower),
+          );
+
+    if (containmentPool.length === 1) {
+      return {
+        found: true,
+        index: containmentPool[0]!.index,
+        strategy: 'excerpt-containment',
+        confidence: 0.92,
+      };
+    }
+
+    if (containmentPool.length > 1) {
+      const ranked = [...containmentPool].sort(
+        (a, b) => scoreContextAndPosition(b, target) - scoreContextAndPosition(a, target),
+      );
+      const best = ranked[0]!;
+      const runnerUp = ranked[1]!;
+      if (scoreContextAndPosition(best, target) > scoreContextAndPosition(runnerUp, target)) {
+        return {
+          found: true,
+          index: best.index,
+          strategy: 'excerpt-containment',
+          confidence: 0.88,
         };
       }
       return { found: false, reason: 'AMBIGUOUS_MATCH' };

@@ -1,0 +1,310 @@
+import { extractConversationId, normalizeConversationUrl } from '@/core/services/fingerprint';
+import { defaultSettingsRepository } from '@/core/storage/chromeStorage';
+import { defaultCheckpointRepository } from '@/core/storage/repositories/checkpointRepository';
+import { STORE_NAMES } from '@/core/storage/types';
+import type {
+  ActiveTabContextResponse,
+  ExecuteJumpResult,
+  ExtensionMessage,
+  GenericAckResponse,
+  JumpToCheckpointResponse,
+  PendingJumpResponse,
+  SaveCheckpointResponse,
+  SettingsResponse,
+  UrlCheckpointsResponse,
+} from '@/types/messages';
+import type { Checkpoint, PendingJumpState } from '@/types/models';
+import { detectPlatformFromUrl } from '@/types/platform';
+
+const PENDING_JUMP_TTL_MS = 60_000;
+
+function openDashboardTab(route?: string): Promise<void> {
+  const cleanRoute = route ? (route.startsWith('/') ? route : `/${route}`) : '/';
+  const targetUrl = chrome.runtime.getURL(`dashboard.html#${cleanRoute}`);
+  return new Promise((resolve) => {
+    chrome.tabs.query({}, (tabs) => {
+      const base = chrome.runtime.getURL('dashboard.html');
+      const existing = tabs.find((t) => t.url && t.url.startsWith(base));
+      if (existing && existing.id !== undefined) {
+        chrome.tabs.update(existing.id, { active: true, url: targetUrl }, () => {
+          if (existing.windowId !== undefined) {
+            chrome.windows.update(existing.windowId, { focused: true }, () => resolve());
+          } else {
+            resolve();
+          }
+        });
+      } else {
+        chrome.tabs.create({ url: targetUrl }, () => resolve());
+      }
+    });
+  });
+}
+
+function doesTabMatchCheckpoint(tabUrl: string | undefined, checkpoint: Checkpoint): boolean {
+  if (!tabUrl) return false;
+  const tabPlatform = detectPlatformFromUrl(tabUrl)?.id;
+  if (tabPlatform !== checkpoint.platform) return false;
+
+  const targetId = extractConversationId(checkpoint.conversationUrl, checkpoint.platform);
+  const tabId = extractConversationId(tabUrl, checkpoint.platform);
+  if (targetId) {
+    return targetId === tabId;
+  }
+
+  return normalizeConversationUrl(tabUrl) === normalizeConversationUrl(checkpoint.conversationUrl);
+}
+
+function notifyPlatformTabsCheckpointsUpdated(): void {
+  if (!chrome.tabs?.query) return;
+  chrome.tabs.query({}, (tabs) => {
+    for (const tab of tabs) {
+      if (tab.id !== undefined && detectPlatformFromUrl(tab.url)) {
+        chrome.tabs.sendMessage(tab.id, { type: 'CHECKPOINTS_UPDATED' }).catch(() => {});
+      }
+    }
+  });
+}
+
+async function handleJumpToCheckpoint(checkpointId: string): Promise<JumpToCheckpointResponse> {
+  const checkpoint = await defaultCheckpointRepository.getCheckpointById(checkpointId);
+  if (!checkpoint) {
+    return {
+      ok: false,
+      error: 'Saved checkpoint could not be found in local storage.',
+    };
+  }
+
+  const jump: PendingJumpState = {
+    checkpointId: checkpoint.id,
+    conversationUrl: checkpoint.conversationUrl,
+    platform: checkpoint.platform,
+    role: checkpoint.role,
+    messageIndex: checkpoint.messageIndex,
+    messageFingerprint: checkpoint.messageFingerprint,
+    contentPreview: checkpoint.content.slice(0, 200),
+    fullContent: checkpoint.content,
+    context: checkpoint.context,
+    requestedAt: Date.now(),
+  };
+
+  await defaultSettingsRepository.setPendingJump(jump);
+
+  const tabs = await new Promise<chrome.tabs.Tab[]>((resolve) => {
+    chrome.tabs.query({}, resolve);
+  });
+
+  const matchingTab = tabs.find((tab) => doesTabMatchCheckpoint(tab.url, checkpoint));
+
+  if (matchingTab && matchingTab.id !== undefined) {
+    await new Promise<void>((resolve) => {
+      chrome.tabs.update(matchingTab.id!, { active: true }, () => {
+        if (matchingTab.windowId !== undefined) {
+          chrome.windows.update(matchingTab.windowId, { focused: true }, () => resolve());
+        } else {
+          resolve();
+        }
+      });
+    });
+
+    try {
+      const execResult = (await chrome.tabs.sendMessage(matchingTab.id, {
+        type: 'EXECUTE_CHECKPOINT_JUMP',
+        jump,
+      })) as ExecuteJumpResult | undefined;
+
+      await defaultSettingsRepository.setPendingJump(null);
+
+      if (execResult?.located) {
+        return { ok: true, openedNewTab: false, located: true };
+      }
+
+      return {
+        ok: false,
+        openedNewTab: false,
+        located: false,
+        fallbackReason: execResult?.reason ?? 'MESSAGE_NOT_FOUND',
+        message:
+          execResult?.message ??
+          'Could not verify the target message on the open conversation tab.',
+      };
+    } catch {
+      // Content script might not be loaded yet if tab pre-dated extension install; reload to original URL
+      await new Promise<void>((resolve) => {
+        chrome.tabs.update(matchingTab.id!, { url: checkpoint.conversationUrl }, () => resolve());
+      });
+      return {
+        ok: true,
+        openedNewTab: false,
+        located: false,
+        message: 'Reloading conversation tab and locating checkpoint...',
+      };
+    }
+  }
+
+  await new Promise<void>((resolve) => {
+    chrome.tabs.create({ url: checkpoint.conversationUrl, active: true }, () => resolve());
+  });
+
+  return {
+    ok: true,
+    openedNewTab: true,
+    located: false,
+    message: 'Opening original conversation tab and locating checkpoint...',
+  };
+}
+
+chrome.runtime.onInstalled.addListener((details) => {
+  console.info('[AI Companion] Extension installed/updated:', details.reason);
+});
+
+chrome.runtime.onMessage.addListener(
+  (
+    message: ExtensionMessage,
+    _sender,
+    sendResponse: (
+      response:
+        | ActiveTabContextResponse
+        | SaveCheckpointResponse
+        | UrlCheckpointsResponse
+        | SettingsResponse
+        | JumpToCheckpointResponse
+        | PendingJumpResponse
+        | GenericAckResponse,
+    ) => void,
+  ) => {
+    if (!message || typeof message.type !== 'string') {
+      sendResponse({ ok: false, error: 'Invalid message payload.' });
+      return false;
+    }
+
+    if (message.type === 'PING') {
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    if (message.type === 'GET_ACTIVE_TAB_CONTEXT') {
+      chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+        const activeTab = tabs[0];
+        const url = activeTab?.url ?? null;
+        const platform = detectPlatformFromUrl(url ?? undefined)?.id ?? null;
+        sendResponse({
+          ok: true,
+          tabId: activeTab?.id ?? null,
+          url,
+          title: activeTab?.title ?? null,
+          platform,
+        });
+      });
+      return true;
+    }
+
+    if (message.type === 'OPEN_DASHBOARD') {
+      openDashboardTab(message.route)
+        .then(() => sendResponse({ ok: true }))
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Unable to open dashboard.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'SAVE_CHECKPOINT') {
+      defaultCheckpointRepository
+        .createCheckpoint(message.payload)
+        .then((result) => {
+          notifyPlatformTabsCheckpointsUpdated();
+          sendResponse({
+            ok: true,
+            checkpoint: result.checkpoint,
+            status: result.status,
+          });
+        })
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to save checkpoint.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'GET_CHECKPOINTS_FOR_URL') {
+      defaultCheckpointRepository
+        .findForConversation(message.url, message.platform)
+        .then((checkpoints) => {
+          sendResponse({
+            ok: true,
+            fingerprints: checkpoints.map((c) => c.messageFingerprint),
+          });
+        })
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to query checkpoints.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'GET_SETTINGS') {
+      defaultSettingsRepository
+        .getSettings()
+        .then((settings) => sendResponse({ ok: true, settings }))
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to read extension settings.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'JUMP_TO_CHECKPOINT') {
+      handleJumpToCheckpoint(message.checkpointId)
+        .then(sendResponse)
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Jump to checkpoint failed.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'GET_PENDING_JUMP') {
+      defaultSettingsRepository
+        .getPendingJump()
+        .then(async (jump) => {
+          if (!jump || Date.now() - jump.requestedAt > PENDING_JUMP_TTL_MS) {
+            if (jump) await defaultSettingsRepository.setPendingJump(null);
+            sendResponse({ ok: true, jump: null });
+            return;
+          }
+          sendResponse({ ok: true, jump });
+        })
+        .catch(() => sendResponse({ ok: true, jump: null }));
+      return true;
+    }
+
+    if (message.type === 'CLEAR_PENDING_JUMP') {
+      defaultSettingsRepository
+        .setPendingJump(null)
+        .then(() => sendResponse({ ok: true }))
+        .catch(() => sendResponse({ ok: false }));
+      return true;
+    }
+
+    if (message.type === 'DATA_CHANGED') {
+      if (message.collection === STORE_NAMES.CHECKPOINTS) {
+        notifyPlatformTabsCheckpointsUpdated();
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    sendResponse({ ok: false, error: `Unsupported message type: ${message.type}` });
+    return false;
+  },
+);

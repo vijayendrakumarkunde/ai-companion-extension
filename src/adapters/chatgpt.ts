@@ -15,6 +15,7 @@ import {
 import type {
   CheckpointLocationTarget,
   ConversationMeta,
+  DetectedChatImage,
   ExtractedMessage,
   HighlightMessageOptions,
   InsertComposerResult,
@@ -314,6 +315,67 @@ export class ChatGPTAdapter implements PlatformAdapter {
 
   observeConversation(onChange: () => void): () => void {
     return defaultObserveConversation(onChange, 250);
+  }
+
+  getGeneratedImages(): DetectedChatImage[] {
+    const scope = document.querySelector<HTMLElement>('main') ?? document.body;
+    if (!scope) return [];
+
+    const imgs = Array.from(scope.querySelectorAll<HTMLImageElement>('img'));
+    const detected: DetectedChatImage[] = [];
+
+    for (const img of imgs) {
+      if (
+        img.closest(
+          `[${COMPANION_UI_ATTR}], nav, aside, header, footer, form, button, [role="button"], [contenteditable="true"]`,
+        )
+      ) {
+        continue;
+      }
+
+      const src = (img.currentSrc || img.src || '').trim();
+      if (!src) continue;
+
+      const alt = (img.alt || '').trim();
+      const lowerSig = `${alt} ${src}`.toLowerCase();
+      if (
+        /(^|\b)(avatar|profile|favicon|emoji|spinner)(\b|_|-)/i.test(lowerSig) ||
+        lowerSig.includes('gravatar.com')
+      ) {
+        continue;
+      }
+
+      // Must sit inside a conversation turn or markdown/image block
+      const inConversationBlock = Boolean(
+        img.closest(
+          '[data-message-author-role], article, [data-testid^="conversation-turn-"], .markdown, [class*="markdown"], [data-testid*="image"]',
+        ),
+      );
+      if (!inConversationBlock) continue;
+
+      const rect = img.getBoundingClientRect();
+      if (img.naturalWidth > 0 && img.naturalWidth < 80 && img.naturalHeight < 80) {
+        continue;
+      }
+      if (rect.width > 0 && rect.width < 64 && rect.height > 0 && rect.height < 64) {
+        continue;
+      }
+
+      const anchor =
+        img.closest<HTMLElement>('figure, [data-testid*="image"]') ?? img.parentElement;
+      if (!anchor || anchor === document.body || anchor.tagName === 'IMG') {
+        continue;
+      }
+
+      detected.push({
+        src,
+        alt,
+        element: img,
+        actionAnchor: anchor,
+      });
+    }
+
+    return detected;
   }
 }
 

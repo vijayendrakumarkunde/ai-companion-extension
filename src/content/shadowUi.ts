@@ -1,9 +1,12 @@
 import { COMPANION_UI_ATTR, extractCleanElementText } from '@/adapters/base';
-import type { ExtractedMessage } from '@/adapters/types';
+import type { DetectedChatImage, ExtractedMessage } from '@/adapters/types';
+import { blobToDataUrl, normalizeAllowedImageMime } from '@/core/storage/repositories/noteImageRepository';
 import { copyTextToClipboard } from '@/core/utils/clipboard';
-import type { PendingJumpState } from '@/types/models';
+import type { AllowedImageMimeType, PendingJumpState } from '@/types/models';
+import type { ImageCaptureOutcome } from './imageCapture';
 
 const BUTTON_HOST_ATTR = 'data-ai-companion-btn';
+const IMAGE_HOST_ATTR = 'data-ai-companion-img-btn';
 const OVERLAY_HOST_ID = 'ai-companion-overlay-root';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -57,6 +60,39 @@ function createCrosshairSvg(): SVGSVGElement {
     line.setAttribute('y2', y2);
     svg.appendChild(line);
   }
+  return svg;
+}
+
+function createImageNoteSvg(): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '13');
+  svg.setAttribute('height', '13');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('width', '18');
+  rect.setAttribute('height', '18');
+  rect.setAttribute('x', '3');
+  rect.setAttribute('y', '3');
+  rect.setAttribute('rx', '2');
+  rect.setAttribute('ry', '2');
+  svg.appendChild(rect);
+
+  const circle = document.createElementNS(SVG_NS, 'circle');
+  circle.setAttribute('cx', '9');
+  circle.setAttribute('cy', '9');
+  circle.setAttribute('r', '2');
+  svg.appendChild(circle);
+
+  const path = document.createElementNS(SVG_NS, 'path');
+  path.setAttribute('d', 'm21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21');
+  svg.appendChild(path);
   return svg;
 }
 
@@ -357,6 +393,95 @@ const OVERLAY_STYLES = `
   background: rgba(37, 99, 235, 0.22);
   border-bottom: 2px solid #2563eb;
   transition: opacity 220ms ease;
+}
+.aic-img-modal {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  z-index: 2147483647;
+  width: min(410px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow: 0 18px 40px rgba(15, 23, 42, 0.22);
+}
+.aic-img-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.aic-img-thumb {
+  max-width: 100%;
+  max-height: 180px;
+  border-radius: 6px;
+  object-fit: contain;
+}
+.aic-mode-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.aic-mode-tab {
+  border-radius: 7px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  color: #475569;
+  padding: 6px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.aic-mode-tab[data-active="true"] {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.aic-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.aic-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: #334155;
+}
+.aic-input, .aic-select {
+  width: 100%;
+  box-sizing: border-box;
+  border-radius: 7px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+  padding: 7px 9px;
+  font-size: 12px;
+  font-family: inherit;
+}
+.aic-input:focus, .aic-select:focus {
+  outline: 2px solid #93c5fd;
+  border-color: #2563eb;
+}
+.aic-warn-box {
+  border-radius: 8px;
+  border: 1px solid #fde68a;
+  background: #fffbeb;
+  color: #92400e;
+  padding: 9px 10px;
+  font-size: 11px;
+  line-height: 1.45;
+}
+.aic-err-text {
+  color: #b91c1c;
+  font-size: 11px;
+  font-weight: 500;
 }
 `;
 
@@ -882,6 +1007,440 @@ export function startPickAnywhereMode(handlers: PickAnywhereHandlers): () => voi
 
   activePickCleanup = cleanup;
   return cleanup;
+}
+
+export function setCompanionOverlaysVisibility(hidden: boolean): void {
+  const displayValue = hidden ? 'none' : '';
+  const overlayHost = document.getElementById(OVERLAY_HOST_ID);
+  if (overlayHost) {
+    overlayHost.style.display = displayValue;
+  }
+  for (const el of Array.from(
+    document.querySelectorAll<HTMLElement>(`[${BUTTON_HOST_ATTR}], [${IMAGE_HOST_ATTR}]`),
+  )) {
+    el.style.visibility = hidden ? 'hidden' : '';
+  }
+}
+
+export function clearInjectedImageButtons(): void {
+  const existing = document.querySelectorAll(`[${IMAGE_HOST_ATTR}]`);
+  for (const el of Array.from(existing)) {
+    el.remove();
+  }
+}
+
+export function reconcileImageSaveButtons(
+  images: DetectedChatImage[],
+  onSaveToNotesClick: (img: DetectedChatImage) => Promise<void>,
+): void {
+  const activeAnchors = new Set(images.map((item) => item.actionAnchor));
+
+  for (const row of Array.from(document.querySelectorAll<HTMLElement>(`[${IMAGE_HOST_ATTR}]`))) {
+    const parent = row.parentElement;
+    if (!parent || !activeAnchors.has(parent)) {
+      row.remove();
+    }
+  }
+
+  for (const item of images) {
+    let row = item.actionAnchor.querySelector<HTMLElement>(`:scope > [${IMAGE_HOST_ATTR}]`);
+    if (!row) {
+      row = document.createElement('div');
+      row.setAttribute(COMPANION_UI_ATTR, 'image-button-row');
+      row.setAttribute(IMAGE_HOST_ATTR, 'true');
+      row.style.display = 'flex';
+      row.style.width = '100%';
+      row.style.justifyContent = 'flex-end';
+      row.style.marginTop = '4px';
+      row.style.marginBottom = '4px';
+
+      const shadowHost = document.createElement('span');
+      shadowHost.setAttribute(COMPANION_UI_ATTR, 'shadow-image-button');
+      const shadow = shadowHost.attachShadow({ mode: 'open' });
+
+      const styleEl = document.createElement('style');
+      styleEl.textContent = BUTTON_STYLES;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'aic-btn';
+      btn.appendChild(createImageNoteSvg());
+      const label = document.createElement('span');
+      label.textContent = 'Save to Notes';
+      btn.appendChild(label);
+
+      shadow.appendChild(styleEl);
+      shadow.appendChild(btn);
+      row.appendChild(shadowHost);
+      item.actionAnchor.appendChild(row);
+    }
+
+    const shadowHost = row.firstElementChild as HTMLElement | null;
+    const btn = shadowHost?.shadowRoot?.querySelector<HTMLButtonElement>('button.aic-btn');
+    if (!btn) continue;
+
+    btn.setAttribute('aria-label', 'Save ChatGPT image to Notes');
+    btn.title = 'Save this image directly to AI Companion Notes';
+    btn.onclick = async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      btn.disabled = true;
+      try {
+        await onSaveToNotesClick(item);
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
+}
+
+export interface SaveImageModalOptions {
+  initialCapture: ImageCaptureOutcome;
+  imageAlt: string;
+  imageSrc: string;
+  conversationTitle: string;
+  notes: Array<{ id: string; title: string; category: string }>;
+  categories: string[];
+  onSave: (submission: {
+    dataUrl: string;
+    fileName: string;
+    mimeType: AllowedImageMimeType;
+    width?: number;
+    height?: number;
+    sourceUrl: string;
+    noteId?: string;
+    newNoteTitle?: string;
+    newNoteCategory?: string;
+    caption?: string;
+  }) => Promise<{ ok: boolean; noteId?: string; error?: string }>;
+  onOpenNote: (noteId?: string) => void;
+}
+
+export function showSaveImageToNoteModal(options: SaveImageModalOptions): void {
+  const shadow = getOrCreateOverlayShadow();
+  shadow.querySelector('.aic-img-modal')?.remove();
+
+  let currentDataUrl = options.initialCapture.ok ? options.initialCapture.dataUrl : '';
+  let currentFileName = options.initialCapture.ok
+    ? options.initialCapture.fileName
+    : 'chatgpt-image.png';
+  let currentMime: AllowedImageMimeType = options.initialCapture.ok
+    ? options.initialCapture.mimeType
+    : 'image/png';
+  let currentWidth = options.initialCapture.ok ? options.initialCapture.width : undefined;
+  let currentHeight = options.initialCapture.ok ? options.initialCapture.height : undefined;
+  let mode: 'existing' | 'new' = options.notes.length > 0 ? 'existing' : 'new';
+
+  const modal = document.createElement('div');
+  modal.className = 'aic-img-modal';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-label', 'Save Image to Notes');
+
+  const head = document.createElement('div');
+  head.className = 'aic-fb-head';
+  const titleEl = document.createElement('h3');
+  titleEl.className = 'aic-fb-title';
+  titleEl.textContent = 'Save Image to AI Companion Notes';
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.className = 'aic-fb-close';
+  closeBtn.textContent = 'Close';
+  head.appendChild(titleEl);
+  head.appendChild(closeBtn);
+
+  const body = document.createElement('div');
+  body.className = 'aic-fb-body';
+
+  const previewWrap = document.createElement('div');
+  previewWrap.className = 'aic-img-preview-wrap';
+
+  const thumb = document.createElement('img');
+  thumb.className = 'aic-img-thumb';
+  thumb.alt = options.imageAlt || 'Captured image preview';
+
+  const metaLine = document.createElement('div');
+  metaLine.className = 'aic-fb-meta';
+
+  const warnBox = document.createElement('div');
+  warnBox.className = 'aic-warn-box';
+
+  const fileInput = document.createElement('input');
+  fileInput.type = 'file';
+  fileInput.accept = '.png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp';
+  fileInput.style.display = 'none';
+
+  const uploadBtn = document.createElement('button');
+  uploadBtn.type = 'button';
+  uploadBtn.className = 'aic-btn-secondary';
+
+  const renderPreview = () => {
+    while (metaLine.firstChild) metaLine.removeChild(metaLine.firstChild);
+    if (currentDataUrl) {
+      thumb.src = currentDataUrl;
+      thumb.style.display = 'block';
+      warnBox.style.display = 'none';
+
+      const fmtPill = document.createElement('span');
+      fmtPill.className = 'aic-pill';
+      fmtPill.textContent = currentMime.replace('image/', '').toUpperCase();
+      metaLine.appendChild(fmtPill);
+
+      if (currentWidth && currentHeight) {
+        const dimPill = document.createElement('span');
+        dimPill.className = 'aic-pill';
+        dimPill.textContent = `${currentWidth}×${currentHeight}`;
+        metaLine.appendChild(dimPill);
+      }
+
+      if (options.initialCapture.ok && currentDataUrl === options.initialCapture.dataUrl) {
+        const methodPill = document.createElement('span');
+        methodPill.className = 'aic-pill';
+        methodPill.textContent =
+          options.initialCapture.method === 'tab-screenshot-crop'
+            ? 'Captured Crop'
+            : 'Original Quality';
+        metaLine.appendChild(methodPill);
+      }
+      uploadBtn.textContent = 'Replace Image File';
+    } else {
+      thumb.style.display = 'none';
+      warnBox.style.display = 'block';
+      warnBox.textContent = options.initialCapture.ok
+        ? 'Select an image file.'
+        : `${options.initialCapture.error} You can upload PNG/JPG/JPEG/WEBP or press Ctrl+V to paste an image here.`;
+      uploadBtn.textContent = 'Upload Image Fallback (PNG/JPG/WEBP)';
+    }
+  };
+
+  const applyUploadedBlob = async (blob: Blob, rawName: string) => {
+    const mime = normalizeAllowedImageMime(blob.type, rawName);
+    if (!mime) {
+      errorEl.textContent = 'Unsupported format. Please select a PNG, JPG, JPEG, or WEBP image.';
+      return;
+    }
+    try {
+      const encoded = await blobToDataUrl(blob);
+      currentDataUrl = encoded;
+      currentMime = mime;
+      currentFileName = rawName || 'uploaded-image.png';
+      currentWidth = undefined;
+      currentHeight = undefined;
+      errorEl.textContent = '';
+      renderPreview();
+      saveBtn.disabled = false;
+    } catch {
+      errorEl.textContent = 'Could not read image file.';
+    }
+  };
+
+  uploadBtn.onclick = () => fileInput.click();
+  fileInput.onchange = () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = '';
+    if (f) void applyUploadedBlob(f, f.name);
+  };
+
+  previewWrap.appendChild(thumb);
+  previewWrap.appendChild(metaLine);
+  previewWrap.appendChild(warnBox);
+  previewWrap.appendChild(uploadBtn);
+  previewWrap.appendChild(fileInput);
+
+  // Mode toggle: Existing Note vs New Note
+  const modeTabs = document.createElement('div');
+  modeTabs.className = 'aic-mode-tabs';
+  const existingTab = document.createElement('button');
+  existingTab.type = 'button';
+  existingTab.className = 'aic-mode-tab';
+  existingTab.textContent = `Existing Note (${options.notes.length})`;
+  existingTab.disabled = options.notes.length === 0;
+
+  const newTab = document.createElement('button');
+  newTab.type = 'button';
+  newTab.className = 'aic-mode-tab';
+  newTab.textContent = 'Create New Note';
+
+  modeTabs.appendChild(existingTab);
+  modeTabs.appendChild(newTab);
+
+  // Existing note select
+  const existingWrap = document.createElement('div');
+  existingWrap.className = 'aic-field';
+  const existingLabel = document.createElement('label');
+  existingLabel.className = 'aic-label';
+  existingLabel.textContent = 'Choose Target Note';
+  const noteSelect = document.createElement('select');
+  noteSelect.className = 'aic-select';
+  for (const n of options.notes) {
+    const opt = document.createElement('option');
+    opt.value = n.id;
+    opt.textContent = `${n.title} (${n.category})`;
+    noteSelect.appendChild(opt);
+  }
+  existingWrap.appendChild(existingLabel);
+  existingWrap.appendChild(noteSelect);
+
+  // New note title + category
+  const newWrap = document.createElement('div');
+  newWrap.className = 'aic-field';
+  const titleLabel = document.createElement('label');
+  titleLabel.className = 'aic-label';
+  titleLabel.textContent = 'New Note Title';
+  const titleInput = document.createElement('input');
+  titleInput.type = 'text';
+  titleInput.className = 'aic-input';
+  titleInput.value = options.conversationTitle
+    ? `Image — ${options.conversationTitle}`
+    : 'ChatGPT Image Note';
+
+  const catLabel = document.createElement('label');
+  catLabel.className = 'aic-label';
+  catLabel.textContent = 'Category';
+  const catSelect = document.createElement('select');
+  catSelect.className = 'aic-select';
+  const cats = options.categories.length > 0 ? options.categories : ['Research', 'Personal', 'Projects'];
+  for (const cat of cats) {
+    const opt = document.createElement('option');
+    opt.value = cat;
+    opt.textContent = cat;
+    if (cat === 'Research') opt.selected = true;
+    catSelect.appendChild(opt);
+  }
+  newWrap.appendChild(titleLabel);
+  newWrap.appendChild(titleInput);
+  newWrap.appendChild(catLabel);
+  newWrap.appendChild(catSelect);
+
+  // Caption input
+  const capField = document.createElement('div');
+  capField.className = 'aic-field';
+  const capLabel = document.createElement('label');
+  capLabel.className = 'aic-label';
+  capLabel.textContent = 'Caption (optional)';
+  const capInput = document.createElement('input');
+  capInput.type = 'text';
+  capInput.className = 'aic-input';
+  capInput.value = options.imageAlt || '';
+  capInput.placeholder = 'Describe what this image shows...';
+  capField.appendChild(capLabel);
+  capField.appendChild(capInput);
+
+  const errorEl = document.createElement('div');
+  errorEl.className = 'aic-err-text';
+
+  const actions = document.createElement('div');
+  actions.className = 'aic-fb-actions';
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'aic-btn-secondary';
+  cancelBtn.textContent = 'Cancel';
+
+  const saveBtn = document.createElement('button');
+  saveBtn.type = 'button';
+  saveBtn.className = 'aic-btn-primary';
+  saveBtn.textContent = 'Save Image to Note';
+  saveBtn.disabled = !currentDataUrl;
+
+  const syncModeUI = () => {
+    existingTab.setAttribute('data-active', mode === 'existing' ? 'true' : 'false');
+    newTab.setAttribute('data-active', mode === 'new' ? 'true' : 'false');
+    existingWrap.style.display = mode === 'existing' ? 'flex' : 'none';
+    newWrap.style.display = mode === 'new' ? 'flex' : 'none';
+  };
+
+  existingTab.onclick = () => {
+    if (options.notes.length === 0) return;
+    mode = 'existing';
+    syncModeUI();
+  };
+  newTab.onclick = () => {
+    mode = 'new';
+    syncModeUI();
+  };
+
+  const cleanupModal = () => {
+    modal.removeEventListener('paste', onPaste);
+    window.removeEventListener('keydown', onEsc);
+    modal.remove();
+  };
+
+  const onPaste = (event: ClipboardEvent) => {
+    const pastedFile = Array.from(event.clipboardData?.files ?? []).find((f) =>
+      f.type.startsWith('image/'),
+    );
+    if (pastedFile) {
+      event.preventDefault();
+      void applyUploadedBlob(pastedFile, pastedFile.name || 'pasted-image.png');
+    }
+  };
+
+  const onEsc = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') cleanupModal();
+  };
+
+  modal.addEventListener('paste', onPaste);
+  window.addEventListener('keydown', onEsc);
+
+  closeBtn.onclick = cleanupModal;
+  cancelBtn.onclick = cleanupModal;
+
+  saveBtn.onclick = async () => {
+    if (!currentDataUrl) {
+      errorEl.textContent = 'No captured image available yet. Upload an image file or paste one first.';
+      return;
+    }
+    saveBtn.disabled = true;
+    saveBtn.textContent = 'Saving...';
+    errorEl.textContent = '';
+
+    try {
+      const res = await options.onSave({
+        dataUrl: currentDataUrl,
+        fileName: currentFileName,
+        mimeType: currentMime,
+        width: currentWidth,
+        height: currentHeight,
+        sourceUrl: options.imageSrc,
+        noteId: mode === 'existing' ? noteSelect.value : undefined,
+        newNoteTitle: mode === 'new' ? titleInput.value.trim() || 'Visual Note' : undefined,
+        newNoteCategory: mode === 'new' ? catSelect.value : undefined,
+        caption: capInput.value.trim() || undefined,
+      });
+
+      if (!res.ok) {
+        errorEl.textContent = res.error ?? 'Failed to save image to notes.';
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Save Image to Note';
+        return;
+      }
+
+      cleanupModal();
+      showContentToast('Image saved to My Notes.', 'success');
+      options.onOpenNote(res.noteId);
+    } catch {
+      errorEl.textContent = 'Unable to save image. Try again.';
+      saveBtn.disabled = false;
+      saveBtn.textContent = 'Save Image to Note';
+    }
+  };
+
+  actions.appendChild(cancelBtn);
+  actions.appendChild(saveBtn);
+
+  body.appendChild(previewWrap);
+  body.appendChild(modeTabs);
+  body.appendChild(existingWrap);
+  body.appendChild(newWrap);
+  body.appendChild(capField);
+  body.appendChild(errorEl);
+  body.appendChild(actions);
+
+  modal.appendChild(head);
+  modal.appendChild(body);
+
+  renderPreview();
+  syncModeUI();
+  shadow.appendChild(modal);
 }
 
 let activeSpotCleanup: (() => void) | null = null;

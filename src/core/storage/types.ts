@@ -1,10 +1,11 @@
 export const DB_NAME = 'ai_companion_db';
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
 
 export const STORE_NAMES = {
   CHECKPOINTS: 'checkpoints',
   NOTES: 'notes',
   NOTE_CATEGORIES: 'note_categories',
+  NOTE_IMAGES: 'note_images',
   CAPSULES: 'capsules',
   CAPSULE_VERSIONS: 'capsule_versions',
   PROJECTS: 'projects',

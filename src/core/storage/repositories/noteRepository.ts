@@ -1,15 +1,21 @@
 import { broadcastDataChange } from '@/core/storage/chromeStorage';
 import { createStoreDriver } from '@/core/storage/indexedDb';
 import { STORE_NAMES, StorageError, type StoreDriver } from '@/core/storage/types';
+import {
+  buildNoteImageMarkdown,
+  extractReferencedImageIds,
+} from '@/core/utils/richText';
 import { nowIso } from '@/core/utils/date';
 import { generateId } from '@/core/utils/id';
 import {
   DEFAULT_NOTE_CATEGORIES,
   type Note,
   type NoteCategory,
+  type NoteImageRecord,
   type NotesSortField,
   type SortDirection,
 } from '@/types/models';
+import { NoteImageRepository } from './noteImageRepository';
 
 export interface CreateNoteInput {
   title?: string;
@@ -61,12 +67,19 @@ function normalizeCategoryName(category: string | undefined): string {
 }
 
 export class NoteRepository {
+  public readonly imageRepository: NoteImageRepository;
+
   constructor(
     private readonly noteStore: StoreDriver<Note> = createStoreDriver<Note>(STORE_NAMES.NOTES),
     private readonly categoryStore: StoreDriver<NoteCategory> = createStoreDriver<NoteCategory>(
       STORE_NAMES.NOTE_CATEGORIES,
     ),
-  ) {}
+    imageStore: StoreDriver<NoteImageRecord> = createStoreDriver<NoteImageRecord>(
+      STORE_NAMES.NOTE_IMAGES,
+    ),
+  ) {
+    this.imageRepository = new NoteImageRepository(imageStore);
+  }
 
   async createNote(input: CreateNoteInput = {}): Promise<Note> {
     const timestamp = nowIso();
@@ -74,11 +87,13 @@ export class NoteRepository {
     const content = typeof input.content === 'string' ? input.content : '';
     const category = normalizeCategoryName(input.category);
     const tags = normalizeTags(input.tags);
+    const imageIds = extractReferencedImageIds(content);
 
     const note: Note = {
       id: generateId('note'),
       title,
       content,
+      imageIds,
       category,
       tags,
       pinned: Boolean(input.pinned),
@@ -87,6 +102,9 @@ export class NoteRepository {
     };
 
     await this.noteStore.put(note);
+    if (imageIds.length > 0) {
+      await this.imageRepository.assignImagesToNote(imageIds, note.id);
+    }
     broadcastDataChange(STORE_NAMES.NOTES);
     return note;
   }
@@ -102,13 +120,18 @@ export class NoteRepository {
       throw new StorageError(`Note "${id}" was not found.`);
     }
 
+    const nextContent = patch.content !== undefined ? patch.content : existing.content;
+    const prevImageIds = existing.imageIds ?? extractReferencedImageIds(existing.content);
+    const nextImageIds = extractReferencedImageIds(nextContent);
+
     const updated: Note = {
       ...existing,
       title:
         patch.title !== undefined
           ? patch.title.trim().slice(0, 200) || 'Untitled Note'
           : existing.title,
-      content: patch.content !== undefined ? patch.content : existing.content,
+      content: nextContent,
+      imageIds: nextImageIds,
       category:
         patch.category !== undefined
           ? normalizeCategoryName(patch.category)
@@ -120,8 +143,34 @@ export class NoteRepository {
     };
 
     await this.noteStore.put(updated);
+    if (nextImageIds.length > 0) {
+      await this.imageRepository.assignImagesToNote(nextImageIds, updated.id);
+    }
+
+    // Delete any previously attached image Blobs removed from this note and unused elsewhere
+    const removedIds = prevImageIds.filter((imgId) => !nextImageIds.includes(imgId));
+    if (removedIds.length > 0) {
+      await this.pruneUnreferencedImages(removedIds);
+    }
+
     broadcastDataChange(STORE_NAMES.NOTES);
     return updated;
+  }
+
+  private async pruneUnreferencedImages(candidateIds: string[]): Promise<void> {
+    if (candidateIds.length === 0) return;
+    const allNotes = await this.noteStore.getAll();
+    const activeIds = new Set<string>();
+    for (const note of allNotes) {
+      for (const id of note.imageIds ?? extractReferencedImageIds(note.content)) {
+        activeIds.add(id);
+      }
+    }
+    for (const candidateId of candidateIds) {
+      if (!activeIds.has(candidateId)) {
+        await this.imageRepository.deleteImage(candidateId);
+      }
+    }
   }
 
   async togglePinNote(id: string): Promise<Note> {
@@ -133,8 +182,41 @@ export class NoteRepository {
   }
 
   async deleteNote(id: string): Promise<void> {
+    const existing = await this.noteStore.getById(id);
+    const attachedIds = existing
+      ? existing.imageIds ?? extractReferencedImageIds(existing.content)
+      : [];
     await this.noteStore.delete(id);
+    if (attachedIds.length > 0) {
+      await this.pruneUnreferencedImages(attachedIds);
+    }
     broadcastDataChange(STORE_NAMES.NOTES);
+  }
+
+  async appendImageToNote(params: {
+    noteId?: string;
+    newNoteTitle?: string;
+    newNoteCategory?: string;
+    imageId: string;
+    caption?: string;
+  }): Promise<Note> {
+    const snippet = buildNoteImageMarkdown(params.imageId, params.caption);
+    if (params.noteId) {
+      const target = await this.getNoteById(params.noteId);
+      if (!target) {
+        throw new StorageError(`Selected note "${params.noteId}" no longer exists.`);
+      }
+      const nextContent = target.content.trim()
+        ? `${target.content.trim()}\n\n${snippet}`
+        : snippet;
+      return this.updateNote(target.id, { content: nextContent });
+    }
+
+    return this.createNote({
+      title: params.newNoteTitle?.trim() || 'Visual Note',
+      content: snippet,
+      category: params.newNoteCategory || 'Research',
+    });
   }
 
   async listNotes(filter: ListNotesFilter = {}): Promise<Note[]> {

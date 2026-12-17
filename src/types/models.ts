@@ -41,10 +41,27 @@ export interface NoteCategory {
   createdAt: string;
 }
 
+export type AllowedImageMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+export interface NoteImageRecord {
+  id: string;
+  noteId: string | null;
+  mimeType: AllowedImageMimeType;
+  fileName: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  sourceUrl?: string | null;
+  sourcePlatform?: AIPlatform | 'upload' | 'capture';
+  blob: Blob;
+  createdAt: string;
+}
+
 export interface Note {
   id: string;
   title: string;
   content: string;
+  imageIds?: string[];
   category: string;
   tags: string[];
   pinned: boolean;
@@ -99,7 +116,7 @@ export interface ExtensionSettings {
 
 export type NotesSortField = 'updatedAt' | 'createdAt';
 export type SortDirection = 'desc' | 'asc';
-export type NotesEditorMode = 'split' | 'edit' | 'preview';
+export type NotesEditorMode = 'rich' | 'split' | 'edit' | 'preview';
 
 export interface UserPreferences {
   notesSortField: NotesSortField;

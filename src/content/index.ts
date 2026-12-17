@@ -6,31 +6,43 @@ import {
   scrollElementIntoExactView,
 } from '@/adapters/base';
 import { getAdapterForUrl } from '@/adapters/registry';
-import type { ExtractedMessage, PlatformAdapter, SerializedPageMessage } from '@/adapters/types';
+import type {
+  DetectedChatImage,
+  ExtractedMessage,
+  PlatformAdapter,
+  SerializedPageMessage,
+} from '@/adapters/types';
 import { buildContextSnippet } from '@/core/services/fingerprint';
 import type {
   ExecuteJumpResult,
   ExtensionMessage,
   InsertIntoTabResponse,
+  NotesSummaryResponse,
   PageMessagesResponse,
   PageStatusResponse,
   PendingJumpResponse,
   SaveCheckpointResponse,
+  SaveImageToNoteResponse,
   SettingsResponse,
   UrlCheckpointsResponse,
 } from '@/types/messages';
 import type { PendingJumpState } from '@/types/models';
+import { captureImageElementToDataUrl } from './imageCapture';
 import {
   clearInjectedCheckpointButtons,
+  clearInjectedImageButtons,
   clearJumpSpotOverlay,
   flashExactRangeOverlay,
   hideSelectionCheckpointPill,
   isPickAnywhereActive,
   mountFloatingDock,
   reconcileCheckpointButtons,
+  reconcileImageSaveButtons,
   removeFloatingDock,
+  setCompanionOverlaysVisibility,
   showContentToast,
   showJumpFallbackCard,
+  showSaveImageToNoteModal,
   showSelectionCheckpointPill,
   startPickAnywhereMode,
   stopPickAnywhereMode,
@@ -356,6 +368,7 @@ function bootstrapContentScript(): void {
     stopActiveJumpStabilization();
     stopPickAnywhereMode();
     hideSelectionCheckpointPill();
+    clearInjectedImageButtons();
     removeFloatingDock();
   };
 
@@ -508,6 +521,75 @@ function bootstrapContentScript(): void {
     renderDock();
   };
 
+  const handleSaveImageToNotesClick = async (imgItem: DetectedChatImage) => {
+    const adapter = getCurrentAdapter();
+    if (!adapter || !isContextAlive()) return;
+
+    const meta = adapter.getConversationMeta();
+    const captureRes = await captureImageElementToDataUrl(imgItem.element, {
+      setOverlayHidden: setCompanionOverlaysVisibility,
+    });
+
+    let notesList: Array<{ id: string; title: string; category: string }> = [];
+    let categoryNames: string[] = [];
+    try {
+      const summary = (await chrome.runtime.sendMessage({
+        type: 'LIST_NOTES_SUMMARY',
+      })) as NotesSummaryResponse | undefined;
+      if (summary?.ok) {
+        notesList = summary.notes ?? [];
+        categoryNames = summary.categories ?? [];
+      }
+    } catch {
+      // Allow creating a new note or showing clear save error if background fails
+    }
+
+    showSaveImageToNoteModal({
+      initialCapture: captureRes,
+      imageAlt: imgItem.alt,
+      imageSrc: imgItem.src,
+      conversationTitle: meta.title,
+      notes: notesList,
+      categories: categoryNames,
+      onSave: async (submission) => {
+        try {
+          const saveRes = (await chrome.runtime.sendMessage({
+            type: 'SAVE_IMAGE_TO_NOTE',
+            payload: {
+              dataUrl: submission.dataUrl,
+              fileName: submission.fileName,
+              width: submission.width,
+              height: submission.height,
+              sourceUrl: submission.sourceUrl,
+              sourcePlatform: adapter.platform,
+              noteId: submission.noteId,
+              newNoteTitle: submission.newNoteTitle,
+              newNoteCategory: submission.newNoteCategory,
+              caption: submission.caption,
+            },
+          })) as SaveImageToNoteResponse | undefined;
+
+          if (!saveRes?.ok || !saveRes.note) {
+            return {
+              ok: false,
+              error: saveRes?.error ?? 'Failed to persist image in IndexedDB.',
+            };
+          }
+          return { ok: true, noteId: saveRes.note.id };
+        } catch {
+          return {
+            ok: false,
+            error: 'Extension connection interrupted. Reload the tab and try again.',
+          };
+        }
+      },
+      onOpenNote: (noteId) => {
+        const route = noteId ? `/notes?id=${encodeURIComponent(noteId)}` : '/notes';
+        chrome.runtime.sendMessage({ type: 'OPEN_DASHBOARD', route }).catch(() => {});
+      },
+    });
+  };
+
   const syncPageControls = () => {
     if (!isContextAlive()) {
       cleanupLifecycle();
@@ -517,12 +599,22 @@ function bootstrapContentScript(): void {
       const adapter = getCurrentAdapter();
       if (!adapter || !controlsEnabled) {
         clearInjectedCheckpointButtons();
+        clearInjectedImageButtons();
         renderDock();
         return;
       }
 
       const messages = adapter.getMessages();
       reconcileCheckpointButtons(messages, savedFingerprints, handleSaveMessageClick);
+
+      const images = adapter.getGeneratedImages?.() ?? [];
+      for (const imgItem of images) {
+        if (!imgItem.element.complete) {
+          imgItem.element.addEventListener('load', () => syncPageControls(), { once: true });
+        }
+      }
+      reconcileImageSaveButtons(images, handleSaveImageToNotesClick);
+
       renderDock();
     } catch (error) {
       console.warn('[AI Companion] Failed to reconcile page controls:', error);

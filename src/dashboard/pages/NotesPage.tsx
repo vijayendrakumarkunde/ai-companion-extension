@@ -16,6 +16,10 @@ import {
   Clock,
   Tag,
   X,
+  Save,
+  Image as ImageIcon,
+  ImagePlus,
+  Sparkles,
 } from 'lucide-react';
 import {
   Badge,
@@ -37,6 +41,16 @@ import { STORE_NAMES } from '@/core/storage/types';
 import { copyTextToClipboard } from '@/core/utils/clipboard';
 import { formatRelativeTime, formatTimestamp } from '@/core/utils/date';
 import { downloadTextFile, sanitizeFilename } from '@/core/utils/download';
+import {
+  buildNoteImageMarkdown,
+  extractReferencedImageIds,
+  stripImageTokensForSnippet,
+} from '@/core/utils/richText';
+import {
+  ImageLightboxModal,
+  type ImageLightboxState,
+} from '@/dashboard/components/ImageLightboxModal';
+import { RichNoteEditor } from '@/dashboard/components/RichNoteEditor';
 import type {
   Note,
   NoteCategory,
@@ -65,7 +79,7 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [sortBy, setSortBy] = useState<NotesSortField>('updatedAt');
   const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
-  const [editorMode, setEditorMode] = useState<NotesEditorMode>('split');
+  const [editorMode, setEditorMode] = useState<NotesEditorMode>('rich');
 
   // Active note & editor draft state
   const [activeNoteId, setActiveNoteId] = useState<string | null>(null);
@@ -75,15 +89,19 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
   const [draftTags, setDraftTags] = useState<string[]>([]);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveConfirmation, setSaveConfirmation] = useState<string | null>(null);
+  const [externalSyncCounter, setExternalSyncCounter] = useState(0);
 
-  // Category creation & UI feedback
+  // Category creation, media attachments & UI feedback
   const [addingCategory, setAddingCategory] = useState(false);
   const [newCategoryName, setNewCategoryName] = useState('');
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Note | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<ImageLightboxState | null>(null);
 
   const editorTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const markdownImageInputRef = useRef<HTMLInputElement | null>(null);
   const isDirtyRef = useRef(false);
   const handlingQueryActionRef = useRef(false);
   const latestDraftRef = useRef({
@@ -160,16 +178,6 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
     void loadWorkspaceData();
   }, [loadWorkspaceData]);
 
-  useEffect(() => {
-    return subscribeDataChanges((evt) => {
-      if (evt.collection === STORE_NAMES.NOTES || evt.collection === STORE_NAMES.NOTE_CATEGORIES) {
-        if (!isDirtyRef.current) {
-          void loadWorkspaceData();
-        }
-      }
-    });
-  }, [loadWorkspaceData]);
-
   const populateEditor = useCallback((note: Note | null) => {
     isDirtyRef.current = false;
     if (!note) {
@@ -192,31 +200,60 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
     setSaveError(null);
   }, []);
 
-  const flushAutosave = useCallback(async (): Promise<Note | null> => {
-    if (!isDirtyRef.current) return null;
-    const snap = latestDraftRef.current;
-    if (!snap.id) return null;
+  useEffect(() => {
+    return subscribeDataChanges((evt) => {
+      if (
+        evt.collection === STORE_NAMES.NOTES ||
+        evt.collection === STORE_NAMES.NOTE_CATEGORIES ||
+        evt.collection === STORE_NAMES.NOTE_IMAGES
+      ) {
+        if (!isDirtyRef.current) {
+          void loadWorkspaceData().then((loaded) => {
+            if (loaded && latestDraftRef.current.id) {
+              const refreshed = loaded.find((n) => n.id === latestDraftRef.current.id);
+              if (refreshed && refreshed.content !== latestDraftRef.current.content) {
+                populateEditor(refreshed);
+                setExternalSyncCounter((c) => c + 1);
+              }
+            }
+          });
+        }
+      }
+    });
+  }, [loadWorkspaceData, populateEditor]);
 
-    setSaveStatus('saving');
-    setSaveError(null);
-    try {
-      const updated = await repository.updateNote(snap.id, {
-        title: snap.title,
-        content: snap.content,
-        category: snap.category,
-        tags: snap.tags,
-      });
-      isDirtyRef.current = false;
-      setSaveStatus('saved');
-      setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
-      return updated;
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Autosave failed.';
-      setSaveStatus('error');
-      setSaveError(message);
-      return null;
-    }
-  }, [repository]);
+  const flushAutosave = useCallback(
+    async (forceConfirm = false): Promise<Note | null> => {
+      const snap = latestDraftRef.current;
+      if (!snap.id) return null;
+      if (!isDirtyRef.current && !forceConfirm) return null;
+
+      setSaveStatus('saving');
+      setSaveError(null);
+      try {
+        const updated = await repository.updateNote(snap.id, {
+          title: snap.title,
+          content: snap.content,
+          category: snap.category,
+          tags: snap.tags,
+        });
+        isDirtyRef.current = false;
+        setSaveStatus('saved');
+        setNotes((prev) => prev.map((n) => (n.id === updated.id ? updated : n)));
+        if (forceConfirm) {
+          setSaveConfirmation('Note saved to local workspace.');
+          setTimeout(() => setSaveConfirmation(null), 2400);
+        }
+        return updated;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Autosave failed.';
+        setSaveStatus('error');
+        setSaveError(message);
+        return null;
+      }
+    },
+    [repository],
+  );
 
   useEffect(() => {
     if (!isDirtyRef.current || !activeNoteId) return;
@@ -463,11 +500,38 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
     }, 0);
   };
 
+  const handleMarkdownImageUpload = async (files: File[]) => {
+    if (!activeNoteId || files.length === 0) return;
+    try {
+      const snippets: string[] = [];
+      for (const file of files) {
+        const saved = await repository.imageRepository.saveImageBlob({
+          blob: file,
+          fileName: file.name,
+          noteId: activeNoteId,
+          sourcePlatform: 'upload',
+        });
+        snippets.push(buildNoteImageMarkdown(saved.id, file.name));
+      }
+      insertMarkdownSnippet(`\n${snippets.join('\n\n')}\n`);
+    } catch (error) {
+      setErrorBanner(error instanceof Error ? error.message : 'Failed to upload image.');
+    }
+  };
+
   return (
-    <div className="space-y-4">
+    <div
+      className="space-y-4"
+      onKeyDown={(e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's' && activeNoteId) {
+          e.preventDefault();
+          void flushAutosave(true);
+        }
+      }}
+    >
       <SectionHeader
         title="My Notes"
-        description="Standalone Markdown notes saved locally—completely independent of AI conversations, checkpoints, and capsules."
+        description="Rich-media standalone notes saved locally in IndexedDB—text formatting and embedded images completely independent of AI chats."
         actions={
           <>
             {notes.length > 0 ? (
@@ -585,6 +649,9 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
             ) : (
               notes.map((note) => {
                 const isSelected = note.id === activeNoteId;
+                const imgCount =
+                  note.imageIds?.length ?? extractReferencedImageIds(note.content).length;
+                const previewLine = stripImageTokensForSnippet(note.content) || 'Empty note';
                 return (
                   <button
                     key={note.id}
@@ -608,10 +675,18 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
                       ) : null}
                     </div>
                     <p className="mt-1 line-clamp-2 text-[11px] leading-4 text-ink-secondary">
-                      {note.content.trim() || 'Empty note'}
+                      {previewLine}
                     </p>
                     <div className="mt-2 flex items-center justify-between gap-2">
-                      <Badge variant="neutral">{note.category}</Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="neutral">{note.category}</Badge>
+                        {imgCount > 0 ? (
+                          <Badge variant="accent">
+                            <ImageIcon className="h-2.5 w-2.5" aria-hidden="true" />
+                            <span>{imgCount}</span>
+                          </Badge>
+                        ) : null}
+                      </div>
                       <span className="text-[10px] text-ink-muted">
                         {formatRelativeTime(note.updatedAt)}
                       </span>
@@ -668,11 +743,23 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant={saveStatus === 'unsaved' ? 'primary' : 'secondary'}
+                    size="xs"
+                    loading={saveStatus === 'saving'}
+                    icon={<Save className="h-3 w-3" />}
+                    onClick={() => void flushAutosave(true)}
+                    aria-label="Save note"
+                  >
+                    Save
+                  </Button>
+
                   <div className="inline-flex rounded-lg border border-border bg-surface p-0.5">
                     {(
                       [
-                        { id: 'edit', label: 'Edit', icon: <Edit3 className="h-3 w-3" /> },
+                        { id: 'rich', label: 'Rich', icon: <Sparkles className="h-3 w-3" /> },
                         { id: 'split', label: 'Split', icon: <Columns className="h-3 w-3" /> },
+                        { id: 'edit', label: 'Markdown', icon: <Edit3 className="h-3 w-3" /> },
                         { id: 'preview', label: 'Preview', icon: <Eye className="h-3 w-3" /> },
                       ] as const
                     ).map((mode) => (
@@ -839,60 +926,112 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
                 </div>
               </div>
 
-              {/* Markdown Formatting Bar */}
-              {editorMode !== 'preview' ? (
-                <div className="flex flex-wrap items-center gap-1 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-[11px]">
-                  <span className="text-ink-muted mr-1">Markdown:</span>
-                  {[
-                    { label: 'H2', snippet: '## Heading\n' },
-                    { label: 'Bold', snippet: '**bold text**' },
-                    { label: 'Code', snippet: '`code`' },
-                    { label: 'Code Block', snippet: '```ts\n\n```\n' },
-                    { label: 'Checklist', snippet: '- [ ] Task item\n' },
-                  ].map((item) => (
-                    <button
-                      key={item.label}
-                      type="button"
-                      onClick={() => insertMarkdownSnippet(item.snippet)}
-                      className="rounded px-2 py-0.5 font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
-                    >
-                      {item.label}
-                    </button>
-                  ))}
+              {saveConfirmation ? (
+                <div className="border-b border-emerald-200 bg-emerald-50 px-4 py-1.5 text-[11px] font-medium text-emerald-800 flex items-center gap-1.5">
+                  <Check className="h-3.5 w-3.5 text-emerald-600" aria-hidden="true" />
+                  <span>{saveConfirmation}</span>
                 </div>
               ) : null}
 
-              {/* Editor / Preview Area */}
-              <div
-                className={
-                  editorMode === 'split'
-                    ? 'grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border-subtle min-h-[380px]'
-                    : 'min-h-[380px]'
-                }
-              >
-                {editorMode !== 'preview' ? (
-                  <div className="p-4 flex flex-col">
-                    <textarea
-                      ref={editorTextareaRef}
-                      value={draftContent}
-                      onChange={(e) => markDirtyAndUpdate({ content: e.target.value })}
-                      onBlur={() => void flushAutosave()}
-                      placeholder="Write your Markdown note here..."
-                      aria-label="Note content"
-                      className="w-full flex-1 min-h-[340px] resize-y bg-transparent font-mono text-xs leading-6 text-ink-primary placeholder:text-ink-subtle focus:outline-none"
-                    />
-                  </div>
-                ) : null}
+              {/* Rich Editor OR Markdown/Split/Preview Area */}
+              {editorMode === 'rich' ? (
+                <RichNoteEditor
+                  noteId={activeNote.id}
+                  externalVersionKey={`${activeNote.id}:${externalSyncCounter}`}
+                  content={draftContent}
+                  imageRepository={repository.imageRepository}
+                  onChangeContent={(nextMd) => markDirtyAndUpdate({ content: nextMd })}
+                  onBlurSave={() => void flushAutosave()}
+                  onError={(msg) => setErrorBanner(msg)}
+                  onOpenLightbox={(state) => setLightboxImage(state)}
+                />
+              ) : (
+                <>
+                  {/* Markdown Formatting Bar */}
+                  {editorMode !== 'preview' ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/60 px-4 py-1.5 text-[11px]">
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span className="text-ink-muted mr-1">Markdown:</span>
+                        {[
+                          { label: 'H2', snippet: '## Heading\n' },
+                          { label: 'Bold', snippet: '**bold text**' },
+                          { label: 'Italic', snippet: '*italic text*' },
+                          { label: 'Bullets', snippet: '- Item 1\n- Item 2\n' },
+                          { label: 'Numbered', snippet: '1. First step\n2. Second step\n' },
+                          { label: 'Code', snippet: '`code`' },
+                        ].map((item) => (
+                          <button
+                            key={item.label}
+                            type="button"
+                            onClick={() => insertMarkdownSnippet(item.snippet)}
+                            className="rounded px-2 py-0.5 font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink-primary"
+                          >
+                            {item.label}
+                          </button>
+                        ))}
+                      </div>
 
-                {editorMode !== 'edit' ? (
-                  <div className="p-4 bg-surface-subtle/35 overflow-y-auto max-h-[520px]">
-                    <MarkdownPreview
-                      content={draftContent}
-                      emptyFallback="Start typing Markdown on the left to preview formatted headings, lists, links, and code blocks."
-                    />
+                      <div>
+                        <input
+                          ref={markdownImageInputRef}
+                          type="file"
+                          multiple
+                          accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+                          aria-label="Upload image in Markdown mode"
+                          className="hidden"
+                          onChange={(e) => {
+                            const files = Array.from(e.target.files ?? []);
+                            e.target.value = '';
+                            void handleMarkdownImageUpload(files);
+                          }}
+                        />
+                        <Button
+                          variant="secondary"
+                          size="xs"
+                          icon={<ImagePlus className="h-3 w-3 text-accent" />}
+                          onClick={() => markdownImageInputRef.current?.click()}
+                        >
+                          Attach Image
+                        </Button>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Editor / Preview Area */}
+                  <div
+                    className={
+                      editorMode === 'split'
+                        ? 'grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-border-subtle min-h-[380px]'
+                        : 'min-h-[380px]'
+                    }
+                  >
+                    {editorMode !== 'preview' ? (
+                      <div className="p-4 flex flex-col">
+                        <textarea
+                          ref={editorTextareaRef}
+                          value={draftContent}
+                          onChange={(e) => markDirtyAndUpdate({ content: e.target.value })}
+                          onBlur={() => void flushAutosave()}
+                          placeholder="Write your Markdown note here..."
+                          aria-label="Note content"
+                          className="w-full flex-1 min-h-[340px] resize-y bg-transparent font-mono text-xs leading-6 text-ink-primary placeholder:text-ink-subtle focus:outline-none"
+                        />
+                      </div>
+                    ) : null}
+
+                    {editorMode !== 'edit' ? (
+                      <div className="p-4 bg-surface-subtle/35 overflow-y-auto max-h-[520px]">
+                        <MarkdownPreview
+                          content={draftContent}
+                          imageRepository={repository.imageRepository}
+                          onOpenLightbox={(state) => setLightboxImage(state)}
+                          emptyFallback="Start writing formatted text or attach images to preview them here."
+                        />
+                      </div>
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
+                </>
+              )}
 
               {/* Footer Metadata */}
               <div className="border-t border-border-subtle bg-surface-subtle px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-muted">
@@ -913,6 +1052,11 @@ export function NotesPage({ repository = defaultNoteRepository }: NotesPageProps
         loading={deleting}
         onConfirm={() => void handleConfirmDelete()}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ImageLightboxModal
+        image={lightboxImage}
+        onClose={() => setLightboxImage(null)}
       />
     </div>
   );

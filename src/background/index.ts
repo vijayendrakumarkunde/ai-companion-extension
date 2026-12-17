@@ -2,18 +2,22 @@ import { getAdapterByPlatform } from '@/adapters/registry';
 import { extractConversationId, normalizeConversationUrl } from '@/core/services/fingerprint';
 import { defaultSettingsRepository } from '@/core/storage/chromeStorage';
 import { defaultCheckpointRepository } from '@/core/storage/repositories/checkpointRepository';
+import { defaultNoteRepository } from '@/core/storage/repositories/noteRepository';
 import { STORE_NAMES } from '@/core/storage/types';
 import type {
   ActiveTabContextResponse,
+  CaptureVisibleRegionResponse,
   ExecuteJumpResult,
   ExtensionMessage,
   GenericAckResponse,
   InsertIntoTabResponse,
   JumpToCheckpointResponse,
   ListSupportedTabsResponse,
+  NotesSummaryResponse,
   PageMessagesResponse,
   PendingJumpResponse,
   SaveCheckpointResponse,
+  SaveImageToNoteResponse,
   SettingsResponse,
   SupportedTabInfo,
   UrlCheckpointsResponse,
@@ -203,7 +207,7 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.runtime.onMessage.addListener(
   (
     message: ExtensionMessage,
-    _sender,
+    sender,
     sendResponse: (
       response:
         | ActiveTabContextResponse
@@ -215,6 +219,9 @@ chrome.runtime.onMessage.addListener(
         | ListSupportedTabsResponse
         | PageMessagesResponse
         | InsertIntoTabResponse
+        | NotesSummaryResponse
+        | SaveImageToNoteResponse
+        | CaptureVisibleRegionResponse
         | GenericAckResponse,
     ) => void,
   ) => {
@@ -448,6 +455,83 @@ chrome.runtime.onMessage.addListener(
               'Unable to insert into the selected tab. Reload the AI conversation tab or use Copy Capsule manually.',
           }),
         );
+      return true;
+    }
+
+    if (message.type === 'LIST_NOTES_SUMMARY') {
+      Promise.all([
+        defaultNoteRepository.listNotes({ sortBy: 'updatedAt', sortDirection: 'desc' }),
+        defaultNoteRepository.listCategories(),
+      ])
+        .then(([notes, categories]) => {
+          sendResponse({
+            ok: true,
+            notes: notes.map((n) => ({
+              id: n.id,
+              title: n.title,
+              category: n.category,
+              updatedAt: n.updatedAt,
+            })),
+            categories: categories.map((c) => c.name),
+          });
+        })
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Unable to load saved notes.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'SAVE_IMAGE_TO_NOTE') {
+      const p = message.payload;
+      defaultNoteRepository.imageRepository
+        .saveImageFromDataUrl({
+          dataUrl: p.dataUrl,
+          fileName: p.fileName,
+          width: p.width,
+          height: p.height,
+          sourceUrl: p.sourceUrl,
+          sourcePlatform: p.sourcePlatform ?? 'chatgpt',
+        })
+        .then(async (savedImage) => {
+          const updatedNote = await defaultNoteRepository.appendImageToNote({
+            noteId: p.noteId,
+            newNoteTitle: p.newNoteTitle,
+            newNoteCategory: p.newNoteCategory,
+            imageId: savedImage.id,
+            caption: p.caption,
+          });
+          const { blob: _ignoredBlob, ...imageMeta } = savedImage;
+          sendResponse({ ok: true, note: updatedNote, image: imageMeta });
+        })
+        .catch((err) => {
+          sendResponse({
+            ok: false,
+            error: err instanceof Error ? err.message : 'Failed to save image to notes.',
+          });
+        });
+      return true;
+    }
+
+    if (message.type === 'CAPTURE_VISIBLE_IMAGE_REGION') {
+      if (!chrome.tabs?.captureVisibleTab) {
+        sendResponse({ ok: false, error: 'Screen capture API unavailable.' });
+        return false;
+      }
+      const windowId = sender.tab?.windowId ?? chrome.windows?.WINDOW_ID_CURRENT;
+      chrome.tabs.captureVisibleTab(windowId, { format: 'png' }, (dataUrl) => {
+        const lastError = chrome.runtime?.lastError;
+        if (lastError || !dataUrl) {
+          sendResponse({
+            ok: false,
+            error: lastError?.message ?? 'Unable to capture tab screenshot.',
+          });
+          return;
+        }
+        sendResponse({ ok: true, dataUrl });
+      });
       return true;
     }
 

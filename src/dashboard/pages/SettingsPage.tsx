@@ -89,6 +89,7 @@ export function SettingsPage({
     checkpoints: 0,
     notes: 0,
     noteCategories: 0,
+    noteImages: 0,
     capsules: 0,
     capsuleVersions: 0,
     projects: 0,
@@ -562,7 +563,7 @@ export function SettingsPage({
                 <p className="text-[11px] text-ink-muted">Independent Notes</p>
                 <p className="mt-0.5 text-base font-semibold text-ink-primary">{stats.notes}</p>
                 <p className="text-[10px] text-ink-muted">
-                  {stats.noteCategories} custom categories
+                  {stats.noteCategories} categories • {stats.noteImages} images
                 </p>
               </div>
               <div className="rounded-lg border border-border bg-surface-subtle p-2.5">
@@ -593,7 +594,7 @@ export function SettingsPage({
                   variant="secondary"
                   size="xs"
                   loading={busyAction === 'clear-notes'}
-                  disabled={stats.notes === 0 && stats.noteCategories === 0}
+                  disabled={stats.notes === 0 && stats.noteCategories === 0 && stats.noteImages === 0}
                   onClick={() => setClearTarget('notes')}
                 >
                   Clear Notes

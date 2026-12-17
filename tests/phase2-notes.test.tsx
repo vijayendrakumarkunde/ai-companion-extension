@@ -168,6 +168,7 @@ describe('Phase 2 — Storage, Markdown Sanitization, and Independent Notes', ()
     fireEvent.change(screen.getByLabelText('Note title'), {
       target: { value: 'Study Plan' },
     });
+    fireEvent.click(screen.getByRole('button', { name: 'Markdown' }));
     fireEvent.change(screen.getByLabelText('Note content'), {
       target: { value: '## Focus\n- Practice TypeScript' },
     });

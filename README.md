@@ -1,6 +1,6 @@
 # AI Companion — Universal AI Workspace
 
-**AI Companion** (`v0.6.0`) is a local-first Chrome Extension (**Manifest V3**) built with **React**, **TypeScript**, **Vite**, and **Tailwind CSS** that unifies knowledge capture and cross-platform workflow handoffs across **ChatGPT**, **Google Gemini**, **Claude**, and **Perplexity** — without requiring paid AI APIs, subscriptions, or external servers.
+**AI Companion** (`v0.7.0`) is a local-first Chrome Extension (**Manifest V3**) built with **React**, **TypeScript**, **Vite**, and **Tailwind CSS** that unifies knowledge capture and cross-platform workflow handoffs across **ChatGPT**, **Google Gemini**, **Claude**, and **Perplexity** — without requiring paid AI APIs, subscriptions, or external servers.
 
 ---
 
@@ -19,7 +19,7 @@ Developers, students, and researchers frequently work across multiple AI assista
 AI Companion solves these problems locally inside Chrome through **three decoupled workflows** united in one popup and dashboard:
 
 1. **Message Checkpoints:** Bookmark individual messages, highlighted text excerpts, or clicked chat blocks with deterministic fingerprinting (`fp1_...`) and **Jump to Message** back to the exact block or range with scroll stabilization and graceful offline fallback.
-2. **Independent Notes:** A standalone Markdown workspace with split edit/preview, debounced autosave, custom categories, tags, pinning, and Markdown export — completely independent of AI conversations.
+2. **Independent Notes:** A standalone rich-text & Markdown workspace combining formatted text and multiple binary images (`PNG`/`JPG`/`JPEG`/`WEBP` persisted in IndexedDB), direct image saving from ChatGPT, debounced autosave + manual Save, custom categories, tags, pinning, and Markdown export — completely independent of AI conversations.
 3. **Conversation Capsules:** A zero-API, provider-assisted workflow that extracts accessible conversation context, structures handoffs in **Quick / Standard / Detailed** modes, tracks version history with restore, and safely inserts capsules into any target AI composer without ever auto-submitting.
 
 ---
@@ -33,9 +33,10 @@ AI Companion solves these problems locally inside Chrome through **three decoupl
 - **Duplicate Prevention & Jump Recovery:** Prevents duplicate bookmarks for identical messages in the same conversation and refuses wrong-message guesses (`AMBIGUOUS_MATCH` / `MESSAGE_NOT_FOUND` fallback dialog showing full saved text).
 
 ### Independent Notes
-- Create, edit, pin, search, sort (`createdAt` / `updatedAt`), tag, copy, and export standalone Markdown notes.
-- 7 suggested categories (`Personal`, `College`, `Projects`, `Programming`, `Ideas`, `Research`, `Other`) plus custom category creation/deletion.
-- Split edit/preview mode backed by sanitized HTML rendering (`marked` + `DOMPurify`) and automatic debounced saves (`450ms`).
+- Rich-text editor (`Rich`, `Split`, `Markdown`, and `Preview` modes) supporting paragraphs, headings (`H1`–`H3`), bold, italic, bullet/numbered lists, and multiple inline images inside a single note.
+- Device image upload, clipboard paste, and drag-and-drop (`PNG`, `JPG`, `JPEG`, `WEBP`), captions, Move Up/Down or drag reordering, removal, and full-screen image lightbox preview.
+- Direct `"Save to Notes"` button near ChatGPT-generated images capturing actual binary image data (choosing an existing note or creating a new note, with visible-tab crop and manual upload/paste fallbacks).
+- Binary image `Blob` persistence inside IndexedDB (`note_images`), automatic orphan cleanup, debounced autosave (`450ms`) plus explicit manual `Save` (`Ctrl+S`) confirmation, custom categories, tags, pinning, and Markdown export.
 
 ### Conversation Capsules
 - Three structured modes: **Quick**, **Standard**, and **Detailed** (capturing objective, background, confirmed decisions vs. suggestions, tech stack, files, progress, pending tasks, warnings, and next action).
@@ -59,7 +60,7 @@ AI Companion solves these problems locally inside Chrome through **three decoupl
 | **Frontend UI** | React 18 (`react`, `react-dom`), React Router v6 (`HashRouter`), Tailwind CSS v3.4, Lucide React |
 | **Language** | TypeScript (`strict: true`) |
 | **Build Tooling** | Vite v6 (multi-entry UI build + standalone ES module background worker + IIFE content script; WASM Rollup override for Windows compatibility) |
-| **Local Persistence** | `chrome.storage.local` (settings, UI preferences, short-lived `PendingJumpState`) + IndexedDB (`ai_companion_db`, 6 object stores) |
+| **Local Persistence** | `chrome.storage.local` (settings, UI preferences, short-lived `PendingJumpState`) + IndexedDB (`ai_companion_db`, 7 object stores including `note_images` for binary `Blob`s) |
 | **Security** | `DOMPurify` v3 + `marked` v15, strict JSON/Markdown import validators, Trusted-Types-safe `createElementNS` Shadow DOM UI |
 | **Testing** | Vitest v3 + Testing Library (`@testing-library/react`, `@testing-library/jest-dom`) + JSDOM |
 
@@ -88,7 +89,7 @@ flowchart TB
     end
 
     subgraph LocalStorage["Local Browser Storage (Zero External Backend)"]
-        IDB["IndexedDB: ai_companion_db (6 Separate Stores)"]
+        IDB["IndexedDB: ai_companion_db (7 Separate Stores)"]
         ChromeLocal["chrome.storage.local (Settings, Preferences, PendingJump)"]
     end
 
@@ -119,7 +120,7 @@ cromeExtenctionproject/
 ├── vite.config.ts                          # Popup + Dashboard Vite config
 ├── vitest.config.ts                        # Vitest + JSDOM test configuration
 ├── public/
-│   ├── manifest.json                       # Manifest V3 configuration (v0.6.0)
+│   ├── manifest.json                       # Manifest V3 configuration (v0.7.0)
 │   └── icons/                              # Extension icons (16, 32, 48, 128 px)
 ├── scripts/
 │   └── build-extension.mjs                 # Builds UI, ES background.js, and IIFE content.js into dist/
@@ -138,8 +139,9 @@ cromeExtenctionproject/
 │   │   ├── layout/BrandMark.tsx            # Workspace logo component
 │   │   └── ui/                             # Design system primitives (Button, Card, ConfirmDialog, MarkdownPreview, etc.)
 │   ├── content/
+│   │   ├── imageCapture.ts                 # Multi-tier ChatGPT image capture (data/blob/canvas + tab crop)
 │   │   ├── index.ts                        # Lifecycle manager, selection listener, jump stabilization, message bus
-│   │   └── shadowUi.ts                     # Trusted-Types-safe Shadow DOM buttons, selection pill, dock, pick mode
+│   │   └── shadowUi.ts                     # Trusted-Types-safe Shadow DOM buttons, save-image modal, dock, pick mode
 │   ├── core/
 │   │   ├── security/
 │   │   │   ├── importValidation.ts         # Schema, size & protocol validation for capsule and backup imports
@@ -153,10 +155,10 @@ cromeExtenctionproject/
 │   │   │   ├── chromeStorage.ts            # SettingsRepository + BroadcastChannel / runtime change sync
 │   │   │   ├── indexedDb.ts                # Typed IndexedDB & in-memory StoreDriver implementations
 │   │   │   ├── types.ts                    # Separate store constants & StorageError
-│   │   │   └── repositories/               # Decoupled CRUD repositories (checkpoint, note, capsule)
-│   │   └── utils/                          # Clipboard, date formatting, download helper, extension URLs, IDs
+│   │   │   └── repositories/               # Decoupled CRUD repositories (checkpoint, note, noteImage, capsule)
+│   │   └── utils/                          # Clipboard, date formatting, download helper, rich-text blocks, IDs
 │   ├── dashboard/
-│   │   ├── components/                     # DashboardLayout, CapsuleCreatorModal, CapsuleTransferModal
+│   │   ├── components/                     # DashboardLayout, RichNoteEditor, NoteImageFigure, ImageLightboxModal, Capsule modals
 │   │   ├── pages/                          # Overview, Checkpoints, Notes, Capsules, GlobalSearch, Settings, About
 │   │   ├── DashboardApp.tsx                # HashRouter routes across all 7 workspace pages
 │   │   └── main.tsx
@@ -165,7 +167,7 @@ cromeExtenctionproject/
 │   │   └── main.tsx
 │   ├── styles/globals.css
 │   └── types/                              # Strict interfaces for models, messages, and platforms
-└── tests/                                  # 7 phased Vitest unit & UI integration suites
+└── tests/                                  # 8 phased Vitest unit & UI integration suites
 ```
 
 ---
@@ -227,7 +229,7 @@ Add captured screenshots from your Chrome testing session under `docs/screenshot
 
 - **Extension Popup:** Open popup over an active ChatGPT/Gemini/Claude/Perplexity conversation showing platform detection and quick actions.
 - **Dashboard Overview & Checkpoints:** Unified metrics, recent items, and Jump-to-Message fallback card.
-- **Independent Notes:** Split Markdown editor with categories, tags, and autosave indicator.
+- **Independent Notes:** Rich-text & image editor with categories, tags, full-screen lightbox, and manual Save + autosave indicator.
 - **Conversation Capsules:** Structured context generator, version history diff/restore, and cross-platform composer insertion modal.
 - **Global Search & Settings:** Unified faceted search and JSON/Markdown workspace backup controls.
 
@@ -246,9 +248,10 @@ Automated tests use **Vitest** and **Testing Library** in **JSDOM** with isolate
 | `tests/phase5-adapters.test.tsx` | Gemini, Claude, and Perplexity message extraction, composer insertion (`textarea` & `contenteditable`), missing-selector diagnostics & error handling |
 | `tests/phase6-search-backup-settings.test.tsx` | Multi-collection `GlobalSearchService` filters, `GlobalSearchPage` navigation, workspace JSON/Markdown export, Merge/Replace validation, `SettingsPage` controls & clear confirmations |
 | `tests/phase7-audit-security.test.tsx` | Static audit (no `fetch`, `eval`, or `innerHTML` in content scripts), XSS payload stripping, restart/restore simulation, adapter registry checks |
+| `tests/phase8-rich-notes.test.tsx` | Rich-text block serialization, IndexedDB `Blob` persistence & orphan pruning, `NotesPage` image upload/reorder/lightbox/save, ChatGPT image detection & save-to-notes modal, backup roundtrip |
 
 ### Automated vs. Manual Chrome Verification
-- **Automated (`npm test`):** All 7 Vitest suites (`37` tests total after Phase 7 additions) verify core logic, DOM adapter heuristics against representative markup, UI state, security sanitization, and storage behavior in JSDOM.
+- **Automated (`npm test`):** All 8 Vitest suites (`42` tests total) verify core logic, DOM adapter heuristics against representative markup, rich-media storage/UI flows, security sanitization, and storage behavior in JSDOM.
 - **Manual Browser Testing:** Live AI websites (ChatGPT, Gemini, Claude, Perplexity) frequently update their DOM markup and enforce site-specific CSP / Trusted Types rules; live extension behavior on each site should be verified directly in Chrome after reloading `dist/`.
 
 ---

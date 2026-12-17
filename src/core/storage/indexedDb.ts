@@ -30,6 +30,12 @@ function createSchema(db: IDBDatabase): void {
     store.createIndex('name', 'name', { unique: true });
   }
 
+  if (!db.objectStoreNames.contains(STORE_NAMES.NOTE_IMAGES)) {
+    const store = db.createObjectStore(STORE_NAMES.NOTE_IMAGES, { keyPath: 'id' });
+    store.createIndex('noteId', 'noteId', { unique: false });
+    store.createIndex('createdAt', 'createdAt', { unique: false });
+  }
+
   if (!db.objectStoreNames.contains(STORE_NAMES.CAPSULES)) {
     const store = db.createObjectStore(STORE_NAMES.CAPSULES, { keyPath: 'id' });
     store.createIndex('sourcePlatform', 'sourcePlatform', { unique: false });
@@ -168,27 +174,38 @@ export class IndexedDbStoreDriver<T extends { id: string }> implements StoreDriv
   }
 }
 
+function cloneRecordPreservingBlobs<T>(item: T): T {
+  const rec = item as Record<string, unknown>;
+  if (rec && typeof rec === 'object' && rec.blob instanceof Blob) {
+    const { blob, ...rest } = rec;
+    const clonedRest = structuredClone(rest) as Record<string, unknown>;
+    clonedRest.blob = blob.slice(0, blob.size, blob.type);
+    return clonedRest as unknown as T;
+  }
+  return structuredClone(item);
+}
+
 export class MemoryStoreDriver<T extends { id: string }> implements StoreDriver<T> {
   private readonly records = new Map<string, T>();
 
   async getAll(): Promise<T[]> {
-    return Array.from(this.records.values()).map((item) => structuredClone(item));
+    return Array.from(this.records.values()).map((item) => cloneRecordPreservingBlobs(item));
   }
 
   async getById(id: string): Promise<T | null> {
     const found = this.records.get(id);
-    return found ? structuredClone(found) : null;
+    return found ? cloneRecordPreservingBlobs(found) : null;
   }
 
   async put(item: T): Promise<T> {
-    const cloned = structuredClone(item);
+    const cloned = cloneRecordPreservingBlobs(item);
     this.records.set(item.id, cloned);
-    return structuredClone(cloned);
+    return cloneRecordPreservingBlobs(cloned);
   }
 
   async putMany(items: T[]): Promise<void> {
     for (const item of items) {
-      this.records.set(item.id, structuredClone(item));
+      this.records.set(item.id, cloneRecordPreservingBlobs(item));
     }
   }
 

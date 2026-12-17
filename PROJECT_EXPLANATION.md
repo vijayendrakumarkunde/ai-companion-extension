@@ -58,10 +58,10 @@ Rather than dumping everything into one storage object, AI Companion separates d
 
 1. **`chrome.storage.local` (`src/core/storage/chromeStorage.ts`)**:
    - Used for lightweight key-value data: `ExtensionSettings` (`enableFloatingPageControls`, `autoHighlightOnJump`, etc.), `UserPreferences`, and temporary `PendingJumpState` (which survives tab creation cleanly even if the MV3 service worker suspends).
-2. **IndexedDB (`ai_companion_db` in `src/core/storage/indexedDb.ts`)**:
-   - Used for larger structured user collections across **six distinct object stores**: `checkpoints`, `notes`, `note_categories`, `capsules`, `capsule_versions`, and `projects`.
-   - Accessed through clean **Repositories** (`CheckpointRepository`, `NoteRepository`, `CapsuleRepository`) backed by a `StoreDriver<T>` interface (`IndexedDbStoreDriver` in production, `MemoryStoreDriver` in unit tests).
-   - Keeping Checkpoints, Notes, and Capsules in separate stores ensures an Independent Note never depends on a conversation, schemas stay clean, and selective backup/clearing (`clearCollection('notes')`) never risks corrupting other features.
+2. **IndexedDB (`ai_companion_db` `v2` in `src/core/storage/indexedDb.ts`)**:
+   - Used for larger structured user collections and media across **seven distinct object stores**: `checkpoints`, `notes`, `note_categories`, `note_images` (actual `Blob` binaries for attached note images), `capsules`, `capsule_versions`, and `projects`.
+   - Accessed through clean **Repositories** (`CheckpointRepository`, `NoteRepository`, `NoteImageRepository`, `CapsuleRepository`) backed by a `StoreDriver<T>` interface (`IndexedDbStoreDriver` in production, `MemoryStoreDriver` in unit tests).
+   - Keeping Checkpoints, Notes (plus `note_images`), and Capsules in separate stores ensures an Independent Note never depends on a conversation, large image `Blob`s stay out of `chrome.storage.local` (which has small key-value quotas and JSON-only serialization), and selective backup/clearing (`clearCollection('notes')`) never risks corrupting other features.
 
 ---
 
@@ -139,6 +139,7 @@ Because an extension reads personal AI conversations, security is enforced at ev
 | **Content Script Compatibility with Vite ES Chunks** | Chrome MV3 `content_scripts` cannot directly load arbitrary shared dynamic ES chunk imports cleanly | Configured `scripts/build-extension.mjs` to bundle `background.js` as a standalone ES module and `content.js` as a single self-contained IIFE |
 | **Cross-Chat Jumps Landing Mid-Message or Resetting to Bottom** | Centering a multi-screen `<article>` landed mid-response, and host SPAs auto-scrolled to bottom ~300–900ms after mount | Added `refineLocatedElement` (exact `<p>`/`<pre>`/`Range` targeting), tall-block `'start'` alignment with sticky header margin, and `stabilizeJumpScroll` canceling on user input |
 | **Host Chat DOM Selector Variance** | Frequent platform UI updates omit expected attributes like `data-message-author-role` | Built multi-tier selector fallbacks plus text-selection (`Save Checkpoint`) and interactive click-anywhere (`Pick Checkpoint`) modes |
+| **ChatGPT Generated Images Use Temporary URLs or CORS Restrictions** | Relying on remote ChatGPT image URLs breaks offline/expired access, and cross-origin CDN images taint `<canvas>` | Implemented `imageCapture.ts` (`data:` decode, `<canvas>` export, and `chrome.tabs.captureVisibleTab` crop fallback + manual upload/paste), storing actual `Blob` records in IndexedDB `note_images` referenced safely via `aic-image://<id>` |
 
 ---
 

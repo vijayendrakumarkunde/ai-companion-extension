@@ -170,6 +170,20 @@ export function validateCapsuleMarkdownImport(
   };
 }
 
+export interface SerializedNoteImage {
+  id: string;
+  noteId: string | null;
+  mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+  fileName: string;
+  sizeBytes: number;
+  width?: number;
+  height?: number;
+  sourceUrl?: string | null;
+  sourcePlatform?: AIPlatform | 'upload' | 'capture';
+  dataUrl: string;
+  createdAt: string;
+}
+
 export interface WorkspaceBackupBundle {
   schemaVersion: 1;
   app: 'ai-companion-extension';
@@ -177,6 +191,7 @@ export interface WorkspaceBackupBundle {
   checkpoints: Checkpoint[];
   notes: Note[];
   noteCategories: NoteCategory[];
+  noteImages?: SerializedNoteImage[];
   projects: Project[];
   capsules: Capsule[];
   capsuleVersions: CapsuleVersion[];
@@ -285,15 +300,68 @@ function validateNoteRecord(raw: unknown, idx: number, now: string): Note {
   const category =
     typeof r.category === 'string' ? r.category.trim().slice(0, 40) || 'Personal' : 'Personal';
 
+  const imageIds = Array.isArray(r.imageIds)
+    ? r.imageIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 100)
+    : undefined;
+
   return {
     id,
     title,
     content,
+    ...(imageIds ? { imageIds } : {}),
     category,
     tags: sanitizeTags(r.tags),
     pinned: Boolean(r.pinned),
     createdAt: sanitizeIsoString(r.createdAt, now),
     updatedAt: sanitizeIsoString(r.updatedAt, now),
+  };
+}
+
+function validateSerializedNoteImage(
+  raw: unknown,
+  idx: number,
+  now: string,
+): SerializedNoteImage {
+  if (typeof raw !== 'object' || raw === null) {
+    throw new ImportValidationError(`Invalid note image entry at index ${idx}.`);
+  }
+  const r = raw as Record<string, unknown>;
+  const id = typeof r.id === 'string' ? r.id.trim().slice(0, 120) : '';
+  const dataUrl = typeof r.dataUrl === 'string' ? r.dataUrl.trim() : '';
+  if (!id || !/^data:image\/(?:png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i.test(dataUrl)) {
+    throw new ImportValidationError(`Note image at index ${idx} has invalid id or image payload.`);
+  }
+  const rawMime = typeof r.mimeType === 'string' ? r.mimeType.toLowerCase() : 'image/png';
+  const mimeType: 'image/png' | 'image/jpeg' | 'image/webp' =
+    rawMime === 'image/jpeg' || rawMime === 'image/jpg'
+      ? 'image/jpeg'
+      : rawMime === 'image/webp'
+        ? 'image/webp'
+        : 'image/png';
+
+  return {
+    id,
+    noteId: typeof r.noteId === 'string' && r.noteId.trim() ? r.noteId.trim() : null,
+    mimeType,
+    fileName:
+      typeof r.fileName === 'string' && r.fileName.trim()
+        ? r.fileName.trim().slice(0, 120)
+        : 'image.png',
+    sizeBytes:
+      typeof r.sizeBytes === 'number' && Number.isFinite(r.sizeBytes) && r.sizeBytes > 0
+        ? Math.floor(r.sizeBytes)
+        : dataUrl.length,
+    width: typeof r.width === 'number' && r.width > 0 ? Math.floor(r.width) : undefined,
+    height: typeof r.height === 'number' && r.height > 0 ? Math.floor(r.height) : undefined,
+    sourceUrl: validateSafeUrl(r.sourceUrl),
+    sourcePlatform:
+      r.sourcePlatform === 'upload' ||
+      r.sourcePlatform === 'capture' ||
+      isValidSupportedPlatform(r.sourcePlatform)
+        ? r.sourcePlatform
+        : 'upload',
+    dataUrl,
+    createdAt: sanitizeIsoString(r.createdAt, now),
   };
 }
 
@@ -426,7 +494,12 @@ function validatePreferencesObject(raw: unknown, now: string): UserPreferences |
     notesSortField: r.notesSortField === 'createdAt' ? 'createdAt' : 'updatedAt',
     notesSortDirection: r.notesSortDirection === 'asc' ? 'asc' : 'desc',
     notesEditorMode:
-      r.notesEditorMode === 'edit' || r.notesEditorMode === 'preview' ? r.notesEditorMode : 'split',
+      r.notesEditorMode === 'rich' ||
+      r.notesEditorMode === 'split' ||
+      r.notesEditorMode === 'edit' ||
+      r.notesEditorMode === 'preview'
+        ? r.notesEditorMode
+        : 'rich',
     lastNoteCategoryFilter:
       typeof r.lastNoteCategoryFilter === 'string' && r.lastNoteCategoryFilter.trim()
         ? r.lastNoteCategoryFilter.trim().slice(0, 40)
@@ -482,6 +555,9 @@ export function validateWorkspaceBackupJson(rawText: string): WorkspaceBackupBun
   const noteCategories = Array.isArray(obj.noteCategories)
     ? obj.noteCategories.map((item, idx) => validateCategoryRecord(item, idx, now))
     : [];
+  const noteImages = Array.isArray(obj.noteImages)
+    ? obj.noteImages.map((item, idx) => validateSerializedNoteImage(item, idx, now))
+    : [];
   const projects = Array.isArray(obj.projects)
     ? obj.projects.map((item, idx) => validateProjectRecord(item, idx, now))
     : [];
@@ -499,6 +575,7 @@ export function validateWorkspaceBackupJson(rawText: string): WorkspaceBackupBun
     checkpoints,
     notes,
     noteCategories,
+    noteImages,
     projects,
     capsules,
     capsuleVersions,

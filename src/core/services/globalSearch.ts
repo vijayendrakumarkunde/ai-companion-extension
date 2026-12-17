@@ -10,6 +10,7 @@ import {
   defaultNoteRepository,
   NoteRepository,
 } from '@/core/storage/repositories/noteRepository';
+import { stripImageTokensForSnippet } from '@/core/utils/richText';
 import type {
   Capsule,
   Checkpoint,
@@ -299,7 +300,7 @@ export class GlobalSearchService {
         id: note.id,
         type: 'note',
         title: note.title,
-        snippet: buildMatchSnippet(note.content, queryRaw),
+        snippet: buildMatchSnippet(stripImageTokensForSnippet(note.content), queryRaw),
         platform: null,
         category: note.category,
         tags: note.tags,

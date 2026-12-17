@@ -9,9 +9,24 @@ import type {
   CheckpointContext,
   ExtensionSettings,
   MessageRole,
+  Note,
+  NoteImageRecord,
   PendingJumpState,
 } from './models';
 import type { AIPlatform } from './platform';
+
+export interface SaveImageToNotePayload {
+  dataUrl: string;
+  fileName?: string;
+  width?: number;
+  height?: number;
+  sourceUrl?: string | null;
+  sourcePlatform?: AIPlatform | 'upload' | 'capture';
+  noteId?: string;
+  newNoteTitle?: string;
+  newNoteCategory?: string;
+  caption?: string;
+}
 
 export interface SaveCheckpointPayload {
   title?: string;
@@ -44,7 +59,10 @@ export type ExtensionMessage =
   | { type: 'LIST_SUPPORTED_TABS' }
   | { type: 'READ_TAB_CONVERSATION'; tabId: number }
   | { type: 'INSERT_INTO_TAB'; tabId: number; text: string; focusTab?: boolean }
-  | { type: 'START_PICK_MODE'; tabId?: number };
+  | { type: 'START_PICK_MODE'; tabId?: number }
+  | { type: 'LIST_NOTES_SUMMARY' }
+  | { type: 'SAVE_IMAGE_TO_NOTE'; payload: SaveImageToNotePayload }
+  | { type: 'CAPTURE_VISIBLE_IMAGE_REGION' };
 
 export interface ActiveTabContextResponse {
   ok: true;
@@ -137,5 +155,30 @@ export interface InsertIntoTabResponse {
 
 export interface GenericAckResponse {
   ok: boolean;
+  error?: string;
+}
+
+export interface NotesSummaryResponse {
+  ok: boolean;
+  notes?: Array<{
+    id: string;
+    title: string;
+    category: string;
+    updatedAt: string;
+  }>;
+  categories?: string[];
+  error?: string;
+}
+
+export interface SaveImageToNoteResponse {
+  ok: boolean;
+  note?: Note;
+  image?: Omit<NoteImageRecord, 'blob'>;
+  error?: string;
+}
+
+export interface CaptureVisibleRegionResponse {
+  ok: boolean;
+  dataUrl?: string;
   error?: string;
 }

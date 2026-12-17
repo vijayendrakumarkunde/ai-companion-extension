@@ -1,5 +1,6 @@
 import {
   validateWorkspaceBackupJson,
+  type SerializedNoteImage,
   type WorkspaceBackupBundle,
 } from '@/core/security/importValidation';
 import { extractConversationId, normalizeConversationUrl } from '@/core/services/fingerprint';
@@ -9,6 +10,10 @@ import {
   SettingsRepository,
 } from '@/core/storage/chromeStorage';
 import { createStoreDriver } from '@/core/storage/indexedDb';
+import {
+  blobToDataUrl,
+  dataUrlToImageBlob,
+} from '@/core/storage/repositories/noteImageRepository';
 import { STORE_NAMES, type StoreDriver } from '@/core/storage/types';
 import { nowIso } from '@/core/utils/date';
 import type {
@@ -17,6 +22,7 @@ import type {
   Checkpoint,
   Note,
   NoteCategory,
+  NoteImageRecord,
   Project,
 } from '@/types/models';
 import { SUPPORTED_PLATFORMS } from '@/types/platform';
@@ -28,6 +34,7 @@ export interface WorkspaceStores {
   checkpoints: StoreDriver<Checkpoint>;
   notes: StoreDriver<Note>;
   noteCategories: StoreDriver<NoteCategory>;
+  noteImages: StoreDriver<NoteImageRecord>;
   capsules: StoreDriver<Capsule>;
   capsuleVersions: StoreDriver<CapsuleVersion>;
   projects: StoreDriver<Project>;
@@ -38,6 +45,7 @@ export interface WorkspaceStorageStats {
   checkpoints: number;
   notes: number;
   noteCategories: number;
+  noteImages: number;
   capsules: number;
   capsuleVersions: number;
   projects: number;
@@ -51,6 +59,7 @@ export interface WorkspaceImportSummary {
     checkpoints: number;
     notes: number;
     noteCategories: number;
+    noteImages: number;
     capsules: number;
     capsuleVersions: number;
     projects: number;
@@ -64,6 +73,7 @@ function createDefaultWorkspaceStores(): WorkspaceStores {
     checkpoints: createStoreDriver<Checkpoint>(STORE_NAMES.CHECKPOINTS),
     notes: createStoreDriver<Note>(STORE_NAMES.NOTES),
     noteCategories: createStoreDriver<NoteCategory>(STORE_NAMES.NOTE_CATEGORIES),
+    noteImages: createStoreDriver<NoteImageRecord>(STORE_NAMES.NOTE_IMAGES),
     capsules: createStoreDriver<Capsule>(STORE_NAMES.CAPSULES),
     capsuleVersions: createStoreDriver<CapsuleVersion>(STORE_NAMES.CAPSULE_VERSIONS),
     projects: createStoreDriver<Project>(STORE_NAMES.PROJECTS),
@@ -86,6 +96,7 @@ export class WorkspaceBackupService {
       checkpoints: stores?.checkpoints ?? defaults.checkpoints,
       notes: stores?.notes ?? defaults.notes,
       noteCategories: stores?.noteCategories ?? defaults.noteCategories,
+      noteImages: stores?.noteImages ?? defaults.noteImages,
       capsules: stores?.capsules ?? defaults.capsules,
       capsuleVersions: stores?.capsuleVersions ?? defaults.capsuleVersions,
       projects: stores?.projects ?? defaults.projects,
@@ -98,6 +109,7 @@ export class WorkspaceBackupService {
       checkpoints,
       notes,
       noteCategories,
+      rawImages,
       projects,
       capsules,
       capsuleVersions,
@@ -107,12 +119,32 @@ export class WorkspaceBackupService {
       this.stores.checkpoints.getAll(),
       this.stores.notes.getAll(),
       this.stores.noteCategories.getAll(),
+      this.stores.noteImages.getAll(),
       this.stores.projects.getAll(),
       this.stores.capsules.getAll(),
       this.stores.capsuleVersions.getAll(),
       this.stores.settingsRepo.getSettings(),
       this.stores.settingsRepo.getPreferences(),
     ]);
+
+    const noteImages: SerializedNoteImage[] = [];
+    for (const img of rawImages) {
+      if (!(img.blob instanceof Blob)) continue;
+      const dataUrl = await blobToDataUrl(img.blob);
+      noteImages.push({
+        id: img.id,
+        noteId: img.noteId,
+        mimeType: img.mimeType,
+        fileName: img.fileName,
+        sizeBytes: img.sizeBytes,
+        width: img.width,
+        height: img.height,
+        sourceUrl: img.sourceUrl,
+        sourcePlatform: img.sourcePlatform,
+        dataUrl,
+        createdAt: img.createdAt,
+      });
+    }
 
     return {
       schemaVersion: 1,
@@ -121,6 +153,7 @@ export class WorkspaceBackupService {
       checkpoints,
       notes,
       noteCategories,
+      noteImages,
       projects,
       capsules,
       capsuleVersions,
@@ -219,21 +252,69 @@ export class WorkspaceBackupService {
   }
 
   async getStorageStats(): Promise<WorkspaceStorageStats> {
-    const bundle = await this.exportBackupBundle();
-    const json = JSON.stringify(bundle);
-    const estimatedBytes =
+    const [
+      checkpoints,
+      notes,
+      noteCategories,
+      noteImages,
+      projects,
+      capsules,
+      capsuleVersions,
+    ] = await Promise.all([
+      this.stores.checkpoints.getAll(),
+      this.stores.notes.getAll(),
+      this.stores.noteCategories.getAll(),
+      this.stores.noteImages.getAll(),
+      this.stores.projects.getAll(),
+      this.stores.capsules.getAll(),
+      this.stores.capsuleVersions.getAll(),
+    ]);
+
+    const json = JSON.stringify({
+      checkpoints,
+      notes,
+      noteCategories,
+      projects,
+      capsules,
+      capsuleVersions,
+    });
+    const textBytes =
       typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(json).length : json.length;
+    const imageBytes = noteImages.reduce((sum, img) => sum + (img.sizeBytes || 0), 0);
 
     return {
-      checkpoints: bundle.checkpoints.length,
-      notes: bundle.notes.length,
-      noteCategories: bundle.noteCategories.length,
-      capsules: bundle.capsules.length,
-      capsuleVersions: bundle.capsuleVersions.length,
-      projects: bundle.projects.length,
-      totalItems: bundle.checkpoints.length + bundle.notes.length + bundle.capsules.length,
-      estimatedBytes,
+      checkpoints: checkpoints.length,
+      notes: notes.length,
+      noteCategories: noteCategories.length,
+      noteImages: noteImages.length,
+      capsules: capsules.length,
+      capsuleVersions: capsuleVersions.length,
+      projects: projects.length,
+      totalItems: checkpoints.length + notes.length + capsules.length,
+      estimatedBytes: textBytes + imageBytes,
     };
+  }
+
+  private deserializeNoteImages(serialized: SerializedNoteImage[] | undefined): NoteImageRecord[] {
+    if (!serialized || serialized.length === 0) return [];
+    const records: NoteImageRecord[] = [];
+    for (const img of serialized) {
+      const { blob, mimeType } = dataUrlToImageBlob(img.dataUrl);
+      records.push({
+        id: img.id,
+        noteId: img.noteId,
+        mimeType,
+        fileName: img.fileName,
+        sizeBytes: blob.size,
+        width: img.width,
+        height: img.height,
+        sourceUrl: img.sourceUrl,
+        sourcePlatform: img.sourcePlatform,
+        blob,
+        createdAt: img.createdAt,
+      });
+    }
+    return records;
   }
 
   async importBackupJson(
@@ -241,12 +322,14 @@ export class WorkspaceBackupService {
     mode: BackupImportMode = 'merge',
   ): Promise<WorkspaceImportSummary> {
     const bundle = validateWorkspaceBackupJson(rawJson);
+    const decodedImages = this.deserializeNoteImages(bundle.noteImages);
 
     if (mode === 'replace') {
       await Promise.all([
         this.stores.checkpoints.clear(),
         this.stores.notes.clear(),
         this.stores.noteCategories.clear(),
+        this.stores.noteImages.clear(),
         this.stores.projects.clear(),
         this.stores.capsules.clear(),
         this.stores.capsuleVersions.clear(),
@@ -256,6 +339,7 @@ export class WorkspaceBackupService {
         this.stores.checkpoints.putMany(bundle.checkpoints),
         this.stores.notes.putMany(bundle.notes),
         this.stores.noteCategories.putMany(bundle.noteCategories),
+        this.stores.noteImages.putMany(decodedImages),
         this.stores.projects.putMany(bundle.projects),
         this.stores.capsules.putMany(bundle.capsules),
         this.stores.capsuleVersions.putMany(bundle.capsuleVersions),
@@ -275,6 +359,7 @@ export class WorkspaceBackupService {
       broadcastDataChange(STORE_NAMES.CHECKPOINTS);
       broadcastDataChange(STORE_NAMES.NOTES);
       broadcastDataChange(STORE_NAMES.NOTE_CATEGORIES);
+      broadcastDataChange(STORE_NAMES.NOTE_IMAGES);
       broadcastDataChange(STORE_NAMES.PROJECTS);
       broadcastDataChange(STORE_NAMES.CAPSULES);
       broadcastDataChange(STORE_NAMES.CAPSULE_VERSIONS);
@@ -286,6 +371,7 @@ export class WorkspaceBackupService {
           checkpoints: bundle.checkpoints.length,
           notes: bundle.notes.length,
           noteCategories: bundle.noteCategories.length,
+          noteImages: decodedImages.length,
           capsules: bundle.capsules.length,
           capsuleVersions: bundle.capsuleVersions.length,
           projects: bundle.projects.length,
@@ -300,12 +386,14 @@ export class WorkspaceBackupService {
       existingCheckpoints,
       existingNotes,
       existingCategories,
+      existingImages,
       existingProjects,
       existingCapsules,
     ] = await Promise.all([
       this.stores.checkpoints.getAll(),
       this.stores.notes.getAll(),
       this.stores.noteCategories.getAll(),
+      this.stores.noteImages.getAll(),
       this.stores.projects.getAll(),
       this.stores.capsules.getAll(),
     ]);
@@ -392,10 +480,22 @@ export class WorkspaceBackupService {
 
     const newVersions = bundle.capsuleVersions.filter((v) => newCapsuleIds.has(v.capsuleId));
 
+    const existingImgIds = new Set(existingImages.map((img) => img.id));
+    const newImages: NoteImageRecord[] = [];
+    for (const img of decodedImages) {
+      if (existingImgIds.has(img.id)) {
+        skippedDuplicates += 1;
+        continue;
+      }
+      existingImgIds.add(img.id);
+      newImages.push(img);
+    }
+
     await Promise.all([
       this.stores.checkpoints.putMany(newCheckpoints),
       this.stores.notes.putMany(newNotes),
       this.stores.noteCategories.putMany(newCategories),
+      this.stores.noteImages.putMany(newImages),
       this.stores.projects.putMany(newProjects),
       this.stores.capsules.putMany(newCapsules),
       this.stores.capsuleVersions.putMany(newVersions),
@@ -404,6 +504,7 @@ export class WorkspaceBackupService {
     if (newCheckpoints.length > 0) broadcastDataChange(STORE_NAMES.CHECKPOINTS);
     if (newNotes.length > 0) broadcastDataChange(STORE_NAMES.NOTES);
     if (newCategories.length > 0) broadcastDataChange(STORE_NAMES.NOTE_CATEGORIES);
+    if (newImages.length > 0) broadcastDataChange(STORE_NAMES.NOTE_IMAGES);
     if (newProjects.length > 0) broadcastDataChange(STORE_NAMES.PROJECTS);
     if (newCapsules.length > 0) broadcastDataChange(STORE_NAMES.CAPSULES);
     if (newVersions.length > 0) broadcastDataChange(STORE_NAMES.CAPSULE_VERSIONS);
@@ -414,6 +515,7 @@ export class WorkspaceBackupService {
         checkpoints: newCheckpoints.length,
         notes: newNotes.length,
         noteCategories: newCategories.length,
+        noteImages: newImages.length,
         capsules: newCapsules.length,
         capsuleVersions: newVersions.length,
         projects: newProjects.length,
@@ -430,9 +532,14 @@ export class WorkspaceBackupService {
     }
 
     if (target === 'notes' || target === 'all') {
-      await Promise.all([this.stores.notes.clear(), this.stores.noteCategories.clear()]);
+      await Promise.all([
+        this.stores.notes.clear(),
+        this.stores.noteCategories.clear(),
+        this.stores.noteImages.clear(),
+      ]);
       broadcastDataChange(STORE_NAMES.NOTES);
       broadcastDataChange(STORE_NAMES.NOTE_CATEGORIES);
+      broadcastDataChange(STORE_NAMES.NOTE_IMAGES);
     }
 
     if (target === 'capsules' || target === 'all') {

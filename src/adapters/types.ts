@@ -78,6 +78,13 @@ export type LocateMessageResult =
       message: string;
     };
 
+export interface DetectedChatImage {
+  src: string;
+  alt: string;
+  element: HTMLImageElement;
+  actionAnchor: HTMLElement;
+}
+
 export interface PlatformAdapter {
   readonly platform: AIPlatform;
   readonly displayName: string;
@@ -85,6 +92,7 @@ export interface PlatformAdapter {
   isSameConversation(currentUrl: string, targetUrl: string): boolean;
   getConversationMeta(): ConversationMeta;
   getMessages(): ExtractedMessage[];
+  getGeneratedImages?(): DetectedChatImage[];
   getComposer(): HTMLElement | null;
   insertIntoComposer(text: string): InsertComposerResult;
   locateCheckpoint(target: CheckpointLocationTarget): LocateMessageResult;

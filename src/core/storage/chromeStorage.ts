@@ -26,7 +26,7 @@ export function createDefaultPreferences(): UserPreferences {
   return {
     notesSortField: 'updatedAt',
     notesSortDirection: 'desc',
-    notesEditorMode: 'split',
+    notesEditorMode: 'rich',
     lastNoteCategoryFilter: 'all',
     updatedAt: nowIso(),
   };
@@ -193,6 +193,7 @@ export class SettingsRepository {
           ? stored.notesSortDirection
           : defaults.notesSortDirection,
       notesEditorMode:
+        stored.notesEditorMode === 'rich' ||
         stored.notesEditorMode === 'split' ||
         stored.notesEditorMode === 'edit' ||
         stored.notesEditorMode === 'preview'

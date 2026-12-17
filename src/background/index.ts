@@ -343,7 +343,7 @@ chrome.runtime.onMessage.addListener(
     }
 
     if (message.type === 'DATA_CHANGED') {
-      if (message.collection === STORE_NAMES.CHECKPOINTS) {
+      if (message.collection === STORE_NAMES.CHECKPOINTS || message.collection === 'settings') {
         notifyPlatformTabsCheckpointsUpdated();
       }
       sendResponse({ ok: true });

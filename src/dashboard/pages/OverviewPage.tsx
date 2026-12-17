@@ -137,8 +137,8 @@ export function OverviewPage() {
 
       <StatusBanner
         tone="info"
-        title="Phase 5 Active: All 4 AI Platforms Integrated"
-        message="Checkpoints, Independent Notes, Conversation Capsules, and platform adapters for ChatGPT, Google Gemini, Claude, and Perplexity are live. Global Search and full workspace backup arrive in Phase 6."
+        title="Universal AI Workspace Ready (Local-First)"
+        message="Checkpoints, Independent Notes, Conversation Capsules, Global Search, and full JSON/Markdown backup & restore are active locally across ChatGPT, Google Gemini, Claude, and Perplexity."
       />
 
       {/* Top Metrics */}

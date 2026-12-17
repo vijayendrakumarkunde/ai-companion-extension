@@ -12,7 +12,7 @@ export function AboutPage() {
       <Card>
         <CardHeader>
           <h2 className="text-sm font-semibold text-ink-primary">What AI Companion Does</h2>
-          <Badge variant="accent">v0.1.0 • Phase 1</Badge>
+          <Badge variant="accent">v0.6.0 • Local-first MV3</Badge>
         </CardHeader>
         <CardBody className="space-y-4 text-xs leading-5 text-ink-secondary">
           <p>

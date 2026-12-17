@@ -168,12 +168,14 @@ export class SettingsRepository {
       updatedAt: nowIso(),
     };
     await this.driver.set(CHROME_STORAGE_KEYS.SETTINGS, updated);
+    broadcastDataChange('settings');
     return updated;
   }
 
   async resetSettings(): Promise<ExtensionSettings> {
     const defaults = createDefaultSettings();
     await this.driver.set(CHROME_STORAGE_KEYS.SETTINGS, defaults);
+    broadcastDataChange('settings');
     return defaults;
   }
 
